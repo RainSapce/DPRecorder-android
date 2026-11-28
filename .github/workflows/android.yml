@@ -1014,8 +1014,16 @@ jobs:
           workspaces: src
           key: android-arm64
 
+      - name: 环境自检
+        run: |
+          java -version 2>&1 | head -1
+          cargo -V
+          rustc -V
+          ls "$ANDROID_HOME/ndk"
+
       - name: cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        # taiki-e/install-action 没有 cargo-ndk 这个快捷名，直接编一个（约 1 分钟）。
+        run: cargo install cargo-ndk --locked
 
       - name: 编 libdps_ui.so
         run: |
