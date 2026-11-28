@@ -28,12 +28,13 @@ jobs:
     # 冷缓存下单核编 FFmpeg 链接的 dps-ui 大概 30-45 分钟，给足余量。
     timeout-minutes: 120
     steps:
+      # 不用 actions/checkout：fork 默认只复制了默认分支，没有 tag，
+      # `ref: v1.2.8` 拉不到。直接从上游浅克隆那一个 tag 最省事，
+      # 也保证编的就是我们本地验证过的那棵树。
       - name: 取上游 v1.2.8
-        uses: actions/checkout@v4
-        with:
-          ref: v1.2.8
-          path: src
-          fetch-depth: 1
+        run: |
+          git clone --depth 1 --branch v1.2.8 https://github.com/DaogeMM/DPRecorder.git src
+          git -C src log --oneline -1
       - name: 铺开 android 宿主工程与 Rust 补丁
         run: |
           mkdir -p src/android
