@@ -628,12 +628,10 @@ impl Judge {
         })
     }
 
-    /// 「屏幕进水」/「谱面进岩浆」：把血量归零的按键判成 MISS（AUTOPLAY 也一样 —— 所以放在
+    /// 「屏幕进水」：把血量归零的按键判成 MISS（AUTOPLAY 也一样 —— 所以放在
     /// `autoplay()` 早退之前）。
     fn update_water_death(&mut self, res: &mut Resource, chart: &mut Chart) {
-        let water = res.config.water_screen;
-        let lava = res.config.lava_fall;
-        if !water && !lava {
+        if !res.config.water_screen {
             return;
         }
         let t = res.time;
@@ -641,10 +639,6 @@ impl Judge {
             for (index, note) in line.notes.iter_mut().enumerate() {
                 if note.water.pending_miss {
                     note.water.pending_miss = false;
-                    note.judge = JudgeStatus::Judged;
-                    self.commit(t, Judgement::Miss, line_id as u32, index as u32, 0.25);
-                } else if note.lava.pending_miss {
-                    note.lava.pending_miss = false;
                     note.judge = JudgeStatus::Judged;
                     self.commit(t, Judgement::Miss, line_id as u32, index as u32, 0.25);
                 }
@@ -962,8 +956,6 @@ impl Judge {
                         match note.kind {
                             NoteKind::Click | NoteKind::Flick => {
                                 note.judge = JudgeStatus::Judged;
-                                // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                                note.lava.hit = true;
                                 judgements.push((if dt <= LIMIT_PERFECT { Judgement::Perfect } else { Judgement::Good }, line_id, id, Some(t)));
                                 #[cfg(feature = "play")]
                                 if res.config.health_mode.is_some() {
@@ -974,8 +966,6 @@ impl Judge {
                                 play_sfx(&mut res.sfx_click, &res.config);
                                 self.judgements.borrow_mut().push((t, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
                                 note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, t, t, false, f64::INFINITY);
-                                // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                                note.lava.hit = true;
                             }
                             _ => unreachable!(),
                         };
@@ -1025,8 +1015,6 @@ impl Judge {
                     match note.kind {
                         NoteKind::Click => {
                             note.judge = JudgeStatus::Judged;
-                            // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                            note.lava.hit = true;
                             let judge = if dt <= LIMIT_PERFECT {
                                     Judgement::Perfect
                                 } else if dt <= LIMIT_GOOD {
@@ -1041,18 +1029,16 @@ impl Judge {
                             }
                         }
                         NoteKind::Hold { .. } => {
-                            if note.danger_death().1 <= 0. {
+                            if note.water.death_total <= 0. {
                                 note.hitsound.play(res);
                             } else {
                                 eprintln!(
-                                    "[water] 已溺水死亡 / 已被烧死的按键不再播放打击音效 note_t={:.3}",
+                                    "[water] 已溺水死亡的按键不再播放打击音效 note_t={:.3}",
                                     note.time
                                 );
                             }
                             self.judgements.borrow_mut().push((t, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
                             note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, t, (t - note.time) / spd, false, f64::INFINITY);
-                            // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                            note.lava.hit = true;
                         }
                         _ => unreachable!(),
                     };
@@ -1147,8 +1133,6 @@ impl Judge {
                     if let NoteKind::Hold { end_time, .. } = &note.kind {
                         if *end_time <= t {
                             note.judge = JudgeStatus::Judged;
-                            // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                            note.lava.hit = true;
                             let judge = if perfect { Judgement::Perfect } else { Judgement::Good };
                             judgements.push((judge, line_id, *id, Some(diff)));
                             #[cfg(feature = "play")]
@@ -1176,8 +1160,6 @@ impl Judge {
                     };
                     note.judge = JudgeStatus::Judged;
                     if !matches!(note.kind, NoteKind::Click) {
-                        // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                        note.lava.hit = true;
                         judgements.push((Judgement::Perfect, line_id, *id, diff));
                         #[cfg(feature = "play")]
                         if res.config.health_mode.is_some() {
@@ -1274,11 +1256,11 @@ impl Judge {
                 }
                 _ => false,
             } {
-                if note.danger_death().1 <= 0. {
+                if note.water.death_total <= 0. {
                     note.hitsound.play(res);
                 } else {
                     eprintln!(
-                        "[water] 已溺水死亡 / 已被烧死的按键不再播放打击音效 note_t={:.3}",
+                        "[water] 已溺水死亡的按键不再播放打击音效 note_t={:.3}",
                         note.time
                     );
                 }
@@ -1329,8 +1311,6 @@ impl Judge {
                     if let NoteKind::Hold { end_time, .. } = note.kind {
                         if t >= end_time {
                             note.judge = JudgeStatus::Judged;
-                            // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                            note.lava.hit = true;
                             judgements.push((line_id, *id));
                             #[cfg(feature = "play")]
                             if res.config.health_mode.is_some() {
@@ -1348,11 +1328,11 @@ impl Judge {
                 }
                 note.judge = if matches!(note.kind, NoteKind::Hold { .. }) {
                     if note.time >= res.config.play_start_time && !res.disable_hit_fx {
-                        if note.danger_death().1 <= 0. {
+                        if note.water.death_total <= 0. {
                             note.hitsound.play(res);
                         } else {
                             eprintln!(
-                                "[water] 已溺水死亡 / 已被烧死的按键不再播放打击音效 note_t={:.3}",
+                                "[water] 已溺水死亡的按键不再播放打击音效 note_t={:.3}",
                                 note.time
                             );
                         }
@@ -1369,8 +1349,6 @@ impl Judge {
                     }
                     JudgeStatus::Judged
                 };
-                // 「谱面进岩浆」：判中的按键在谱面上方留一块岩浆
-                note.lava.hit = true;
             }
             while idx
                 .get(*st)
@@ -1413,11 +1391,11 @@ impl Judge {
                             res.emit_at_origin(note.rotation(line), color)
                         });
                         if !res.config.all_bad {
-                            if note.danger_death().1 <= 0. {
+                            if note.water.death_total <= 0. {
                                 note.hitsound.play(res)
                             } else {
                                 eprintln!(
-                                    "[water] 已溺水死亡 / 已被烧死的按键不再播放打击音效 note_t={:.3}",
+                                    "[water] 已溺水死亡的按键不再播放打击音效 note_t={:.3}",
                                     note.time
                                 );
                             }
@@ -1441,11 +1419,11 @@ impl Judge {
                         res.with_model(line.now_transform(res, &chart.lines) * note_transform, |res| {
                             res.emit_at_origin(note.rotation(line), color)
                         });
-                        if note.danger_death().1 <= 0. {
+                        if note.water.death_total <= 0. {
                             note.hitsound.play(res)
                         } else {
                             eprintln!(
-                                "[water] 已溺水死亡 / 已被烧死的按键不再播放打击音效 note_t={:.3}",
+                                "[water] 已溺水死亡的按键不再播放打击音效 note_t={:.3}",
                                 note.time
                             );
                         }

@@ -1,0 +1,103 @@
+--- a/DPS/dps/src/core/appendant.rs
++++ b/DPS/dps/src/core/appendant.rs
+@@ -88,10 +88,33 @@
+ pub const NOISE_OFF_FILES: &[&str] = &["noise_off.png", "noise_off.gif"];
+ 
+ 
++/// Android 上的「用户数据根目录」（Java 侧传 `getExternalFilesDir(null)`，
++/// 即 `/sdcard/Android/data/<包名>/files`），由 `QuadNative.setDataPath()` 灌进来
++/// （见 `dps-ui/src/lib.rs`）。
++///
++/// 安卓没有可写的程序目录 —— `current_exe()` 指向 `/system/bin/*` 之类的只读位置，
++/// 用它在沙箱里连建目录都会失败，所以这里单独记一份真实可写根。
++#[cfg(target_os = "android")]
++static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
++
++/// 登记 Android 的数据根目录（`setDataPath` 时调用一次）。重复调用无副作用。
++#[cfg(target_os = "android")]
++pub fn set_data_root(root: impl Into<PathBuf>) {
++    let _ = DATA_ROOT.set(root.into());
++}
++
+ /// `appendant/` 的绝对路径。取不到程序路径时返回 `None`。
+ pub fn dir() -> Option<PathBuf> {
+-    let exe = std::env::current_exe().ok()?;
+-    Some(exe.parent()?.join(APPENDANT_DIR))
++    // 安卓：`<files>/appendant`，由用户自己把 zip 放进去（见 android/README.md）。
++    #[cfg(target_os = "android")]
++    {
++        DATA_ROOT.get().map(|root| root.join(APPENDANT_DIR))
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        let exe = std::env::current_exe().ok()?;
++        Some(exe.parent()?.join(APPENDANT_DIR))
++    }
+ }
+ 
+ /// 在指定目录里找一个包：`<dir>/<包名>.zip` 优先，其次同名目录。
+--- a/DPS/dps/src/core.rs
++++ b/DPS/dps/src/core.rs
+@@ -79,11 +79,17 @@
+ pub use video::{Video, VideoAttach};
+ 
+ pub fn init_assets() {
+-    if let Ok(mut exe) = std::env::current_exe() {
+-        while exe.pop() {
+-            if exe.join("assets").exists() {
+-                std::env::set_current_dir(exe).unwrap();
+-                break;
++    // Android/iOS 上没有「程序目录」：资源打进 APK 的 assets/，由 miniquad 的
++    // AAssetManager 读取（见 `prpr-miniquad/src/native/android.rs::load_asset`），
++    // `current_exe()` 在这里指向 /system/bin 之类的只读路径，走它只会把进程工作目录改坏。
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
++    {
++        if let Ok(mut exe) = std::env::current_exe() {
++            while exe.pop() {
++                if exe.join("assets").exists() {
++                    std::env::set_current_dir(exe).unwrap();
++                    break;
++                }
+             }
+         }
+     }
+--- a/DPS/dps/src/log.rs
++++ b/DPS/dps/src/log.rs
+@@ -296,7 +296,8 @@
+         let meta = event.metadata();
+ 
+         let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+-        #[cfg(not(target_os = "android"))]
++        // 这个 cfg 门控是个 bug：下面 323 行的落盘日志无条件用到 `level`，
++        // 一旦真按 android 编就报 E0425。安卓端也要写日志文件，所以不门控。
+         let level = match *meta.level() {
+             Level::TRACE => "TRACE",
+             Level::DEBUG => "DEBUG",
+--- a/DPS/dps-ui/src/lib.rs
++++ b/DPS/dps-ui/src/lib.rs
+@@ -454,7 +454,12 @@
+ #[no_mangle]
+ pub unsafe extern "C" fn Java_quad_1native_QuadNative_setDataPath(_: *mut std::ffi::c_void, _: *const std::ffi::c_void, path: ndk_sys::jstring) {
+     let env = crate::miniquad::native::attach_jni_env();
+-    *DATA_PATH.lock().unwrap() = Some(string_from_java(env, path));
++    let path = string_from_java(env, path);
++    // 安卓没有可写的「程序目录」：`appendant/`、`data/`、`respack/` 全挂在 Java 传进来的
++    // 外部应用目录下，这里把根目录同步给引擎（见 `dps::core::appendant`）。
++    let _ = std::fs::create_dir_all(&path);
++    dps::core::appendant::set_data_root(&path);
++    *DATA_PATH.lock().unwrap() = Some(path);
+ }
+ 
+ #[cfg(target_os = "android")]
+--- a/DPS/dps-ui/src/page/settings.rs
++++ b/DPS/dps-ui/src/page/settings.rs
+@@ -126,6 +126,9 @@
+                     if pos == 1 {
+                         let data = get_data_mut();
+                         data.config = Default::default();
++                        // `fullscreen_mode` 这个配置项只在桌面端存在（见 dps/src/config.rs），
++                        // 安卓/iOS 是全屏的应用，没有可切换的窗口模式。
++                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                         macroquad::window::set_fullscreen(data.config.fullscreen_mode);
+                         BGM_VOLUME_UPDATED.store(true, Ordering::Relaxed);
+                         if let Err(err) = save_data() {

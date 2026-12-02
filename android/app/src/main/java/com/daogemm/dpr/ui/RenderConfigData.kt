@@ -1,0 +1,457 @@
+package com.daogemm.dpr.ui
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * DPR 桌面版渲染参数的完整镜像。
+ *
+ * 字段顺序、标签、默认值都取自上游 `src/model.ts` 的 DEFAULT_RENDER_CONFIG 与
+ * `src/components/ConfigView.vue`；引擎侧 `dps::Config` 是 `#[serde(default)]`
+ * 且不 `deny_unknown_fields`，所以这里可以把整份配置原样发过去，认识的自然生效，
+ * 桌面端独有的字段被忽略也不会报错。
+ */
+
+sealed interface FieldType {
+    data object Switch : FieldType
+    data object Number : FieldType
+    data object Text : FieldType
+    data object Color : FieldType
+    data object Time : FieldType
+    data class Options(val items: List<String>) : FieldType
+}
+
+data class FieldDef(
+    val key: String,
+    val label: String,
+    val type: FieldType,
+    val default: Any,
+) {
+    companion object {
+        fun sw(key: String, label: String, default: Boolean = false) = FieldDef(key, label, FieldType.Switch, default)
+        fun num(key: String, label: String, default: Number) = FieldDef(key, label, FieldType.Number, default)
+        fun text(key: String, label: String, default: String = "") = FieldDef(key, label, FieldType.Text, default)
+        fun time(key: String, label: String, default: Number = 0) = FieldDef(key, label, FieldType.Time, default)
+        fun color(key: String, label: String, default: String = "") = FieldDef(key, label, FieldType.Color, default)
+        fun opt(key: String, label: String, items: List<String>, default: String) =
+            FieldDef(key, label, FieldType.Options(items), default)
+    }
+}
+
+data class SectionDef(val id: String, val title: String, val fields: List<FieldDef>)
+
+object RenderConfigData {
+    private const val PREFS = "dpr_render_config"
+    private const val KEY_VALUES = "values"
+
+    private val resolutions = listOf(
+        "1280x720", "1920x1080", "1620x1080", "1440x1080",
+        "2560x1440", "2844x1600", "2388x1668", "3840x2160",
+        "640x360", "854x480",
+    ).distinct()
+    private val antiAliasingOptions = listOf("关", "FXAA (快速近似)", "2x多重采样", "4x多重采样", "8x多重采样", "16x多重采样")
+    private val encoderOptions = listOf("兼容 - AVC/H.264", "高压缩 - HEVC/H.265", "快速 - MPEG4 (不推荐)")
+    private val challengeColors = listOf("白", "绿", "蓝", "红", "金", "彩")
+
+    /** 预设配置 / 资源包 / 参数 / 音频 / 玩家 / 更多（对应上游「渲染」分组）。 */
+    val renderSections = listOf(
+        SectionDef("sec-preset", "预设配置", listOf(
+            FieldDef.opt("preset", "预设配置", listOf("默认"), "默认"),
+        )),
+        SectionDef("sec-respack", "资源包", listOf(
+            FieldDef.text("resPackPath", "资源包路径", "[默认]"),
+        )),
+        SectionDef("sec-params", "参数", listOf(
+            FieldDef.sw("hardwareAccel", "硬件加速", true),
+            FieldDef.opt("dynamicBitrateControl", "动态码率", listOf("开", "关"), "开"),
+            FieldDef.sw("renderLoading", "加载界面"),
+            FieldDef.sw("aggressiveChart", "激进优化"),
+            FieldDef.sw("aggressiveNote", "按键激进优化"),
+            FieldDef.sw("aggressiveParticle", "粒子激进优化"),
+            FieldDef.sw("forceAspectRatio", "强制宽高比", true),
+            FieldDef.sw("foldAnimation", "折叠式入场", true),
+            FieldDef.opt("resolution", "分辨率", resolutions, "1920x1080"),
+            FieldDef.opt("fps", "FPS", listOf("30", "60", "120", "144"), "60"),
+            FieldDef.opt("antiAliasing", "抗锯齿", antiAliasingOptions, "8x多重采样"),
+            FieldDef.opt("encoder", "编码器", encoderOptions, "兼容 - AVC/H.264"),
+            FieldDef.opt("quality", "质量参数", listOf("24", "28", "35", "40"), "28"),
+            FieldDef.num("aspectWidth", "宽 : 高（宽）", 16),
+            FieldDef.num("aspectHeight", "宽 : 高（高）", 9),
+            FieldDef.opt("maxParticles", "粒子限制", listOf("低", "中", "高"), "低"),
+            FieldDef.time("previewStart", "预览开始时间"),
+            FieldDef.time("previewEnd", "预览结束时间"),
+            FieldDef.time("endingLength", "结算场景时长"),
+            FieldDef.time("playStartTime", "渲染起始时间"),
+            FieldDef.time("playEndTime", "渲染结束时间"),
+            FieldDef.text("fileNameFormat", "文件名格式", "%date% %time% %file%"),
+        )),
+        SectionDef("sec-audio", "音频", listOf(
+            FieldDef.num("volumeMusic", "音乐音量", 0.5),
+            FieldDef.num("volumeSfx", "音效音量", 0.4),
+            FieldDef.num("musicLeftGain", "音乐左声道", 1),
+            FieldDef.num("musicRightGain", "音乐右声道", 1),
+            FieldDef.num("sfxLeftGain", "按键音左声道", 1),
+            FieldDef.num("sfxRightGain", "按键音右声道", 1),
+            FieldDef.sw("separateTracks", "分离音轨"),
+            FieldDef.sw("stereoHit", "立体按键"),
+            FieldDef.num("limitThreshold", "音效限幅", 0.5),
+            FieldDef.sw("hires", "无损音频"),
+            FieldDef.sw("loudnessEqualization", "音乐响度均衡 (-16 LUFS)"),
+            FieldDef.sw("audioMixOptimization", "混音优化", true),
+            FieldDef.sw("forceLimit", "强制限幅", true),
+        )),
+        SectionDef("sec-player", "玩家", listOf(
+            FieldDef.text("playerAvatar", "玩家头像"),
+            FieldDef.num("playerRks", "玩家 RKS", 17),
+            FieldDef.opt("challengeColor", "课题模式颜色", challengeColors, "彩"),
+            FieldDef.num("challengeRank", "课题模式等级", 52),
+            FieldDef.text("playerName", "玩家名", "DaogeMM"),
+        )),
+        SectionDef("sec-more-render", "更多", listOf(
+            FieldDef.sw("roman", "罗马模式"),
+            FieldDef.sw("chinese", "中文模式"),
+        )),
+    )
+
+    /** 谱面信息横幅下面的表单。 */
+    val chartInfoFields = listOf(
+        FieldDef.text("info.name", "曲名"),
+        FieldDef.text("info.composer", "曲师"),
+        FieldDef.text("info.charter", "谱师"),
+        FieldDef.text("info.illustrator", "画师"),
+        FieldDef.text("info.chart", "谱面文件"),
+        FieldDef.text("info.music", "音乐文件"),
+        FieldDef.text("info.illustration", "曲绘文件"),
+        FieldDef.text("diff", "难度标识"),
+        FieldDef.num("lvl", "定数", 1),
+        FieldDef.text("difficulty", "难度文本"),
+        FieldDef.num("offsetMs", "偏移（毫秒）", 0),
+        FieldDef.num("scoreTotal", "总分", 1000000),
+        FieldDef.text("info.intro", "简介"),
+        FieldDef.text("info.tip", "Tip"),
+    )
+
+    /** 谱面分组：元素 / 界面 / 按键 / 判定线 / 噪域 / 谱面修改 / 更多。 */
+    val chartSections = listOf(
+        SectionDef("sec-render-item", "元素", listOf(
+            FieldDef.sw("renderNote", "按键", true),
+            FieldDef.sw("renderDoubleHint", "双押提示", true),
+            FieldDef.sw("particle", "打击特效", true),
+            FieldDef.sw("particleSquare", "特效粒子", true),
+            FieldDef.sw("renderLine", "判定线", true),
+            FieldDef.sw("renderBlockArea", "噪域", true),
+            FieldDef.sw("renderBg", "背景", true),
+            FieldDef.sw("renderUiPause", "暂停按钮", true),
+            FieldDef.sw("renderUiName", "曲目名称", true),
+            FieldDef.sw("renderUiScore", "分数", true),
+            FieldDef.sw("renderUiDifficulty", "难度", true),
+            FieldDef.sw("renderUiLevel", "定数", true),
+            FieldDef.sw("renderUiCombo", "连击数", true),
+            FieldDef.sw("renderUiBar", "进度条", true),
+            FieldDef.sw("renderExtra", "附加着色器", true),
+        )),
+        SectionDef("sec-chart-bg", "界面", listOf(
+            FieldDef.sw("effectChartInput", "附加着色器限制"),
+            FieldDef.num("chartRatio", "谱面缩放", 1),
+            FieldDef.num("backgroundDim", "背景暗淡", 0.1),
+            FieldDef.num("bgBlurriness", "背景模糊", 80),
+            FieldDef.text("watermark", "水印"),
+            FieldDef.text("combo", "COMBO 文字", "AUTOPLAY"),
+            FieldDef.color("solidBg", "纯色背景"),
+            FieldDef.text("customDifficulty", "自定义难度"),
+            FieldDef.sw("chartDebugUi", "界面调试"),
+            FieldDef.num("chartDebugUiAnchorX", "锚点 X", 0),
+            FieldDef.num("chartDebugUiAnchorY", "锚点 Y", -0.75),
+            FieldDef.num("chartDebugUiSize", "文本大小", 0.9),
+            FieldDef.num("chartDebugUiAlpha", "文本透明度", 1),
+            FieldDef.sw("chartDebugUiNoteCount", "按键数量", true),
+            FieldDef.sw("chartDebugUiTap", "TAP 数"),
+            FieldDef.sw("chartDebugUiHold", "HOLD 数"),
+            FieldDef.sw("chartDebugUiFlick", "FLICK 数"),
+            FieldDef.sw("chartDebugUiDrag", "DRAG 数"),
+            FieldDef.sw("chartDebugUiBpm", "实时 BPM"),
+            FieldDef.sw("chartDebugUiBpmColor", "实时 BPM 染色"),
+            FieldDef.num("chartDebugUiBpmTextOffset", "染色文本距离", 0.04),
+            FieldDef.num("chartDebugUiBpmTextSize", "染色文本字号", 0.4),
+        )),
+        SectionDef("sec-chart-key", "按键", listOf(
+            FieldDef.sw("noteUniformScale", "Note 等比缩放"),
+            FieldDef.sw("holdPartialCover", "Hold 尾部遮罩"),
+            FieldDef.sw("negativeLengthHold", "允许负长度 Hold"),
+            FieldDef.sw("hideNotesOnNegativeLineAlpha", "隐藏负透明度判定线 Note", true),
+            FieldDef.num("holdParticleIntervalRatio", "Hold 打击特效间隔倍率", 1),
+            FieldDef.num("noteScale", "按键缩放", 1),
+            FieldDef.num("chartDebugNote", "按键调试", 0),
+            FieldDef.color("notecolor", "按键染色"),
+            FieldDef.color("hitcolor", "打击特效染色"),
+        )),
+        SectionDef("sec-chart-line", "判定线", listOf(
+            FieldDef.sw("renderLineExtra", "其他判定线", true),
+            FieldDef.color("linecolor", "判定线染色"),
+            FieldDef.num("chartDebugLine", "判定线调试", 0),
+            FieldDef.num("lineLength", "判定线长度", 6),
+        )),
+        SectionDef("sec-block-area", "噪域", listOf(
+            FieldDef.sw("blockAreaNoiseBlotch", "噪声斑点", true),
+            FieldDef.sw("blockAreaDistort", "噪域扭曲", true),
+            FieldDef.sw("blockAreaSpark", "噪域火花", true),
+            FieldDef.sw("blockAreaHover", "噪域打击光晕", true),
+            FieldDef.sw("simplifiedBlockArea", "简化噪域"),
+            FieldDef.sw("directBlockHollow", "直接镂空"),
+            FieldDef.sw("simplifiedBlockAreaText", "简化噪域文字"),
+            FieldDef.sw("blockAreaReuse", "噪域复用"),
+            FieldDef.num("blockAreaAlpha", "简化噪域不透明度", 0.25),
+            FieldDef.color("blockAreaColor", "简化噪域颜色", "#E61A1A"),
+            FieldDef.color("simplifiedBlockAreaTextColor", "简化噪域文字颜色", "#FF6094"),
+            FieldDef.color("simplifiedBlockAreaTextPaleColor", "简化噪域文字淡色", "#FFFFFF"),
+            FieldDef.sw("blockAreaReveal", "噪域调试"),
+            FieldDef.sw("blockAreaRevealCutouts", "反转区挖空", true),
+            FieldDef.sw("blockAreaRevealOutline", "白边框", true),
+            FieldDef.num("blockAreaRevealAlpha", "填充不透明度", 0.5),
+            FieldDef.sw("blockAreaDrawOnTop", "噪域置于着色器上层"),
+            FieldDef.sw("blockAreaIgnoreSkin", "忽略谱面噪域皮肤"),
+            FieldDef.num("blockAreaDensity", "噪域密度", 2.5),
+            FieldDef.color("blockAreaNormalColor", "噪域颜色", "#E61A1A"),
+            FieldDef.num("blockAreaDisplaceStrength", "扭曲强度", 0.15),
+            FieldDef.num("blockAreaPixelScale", "颗粒大小", 6),
+            FieldDef.num("blockAreaDisplaceSpeed", "流动速度", 1.5),
+            FieldDef.num("blockAreaNoiseRadius", "噪声半径", 0.48),
+            FieldDef.num("blockAreaHoverRadius", "打击光晕半径", 0.5),
+            FieldDef.num("blockAreaNoiseSmoothness", "噪声平滑度", 1),
+            FieldDef.num("blockAreaEdgeNoise", "边缘破碎", 1),
+        )),
+        SectionDef("sec-chart-mod", "谱面修改", listOf(
+            FieldDef.sw("pureConfigChart", "纯配置谱面"),
+            FieldDef.sw("chartModHide", "隐藏按键"),
+            FieldDef.sw("chartModArrange", "陈列按键"),
+            FieldDef.sw("chartModReplace", "按键替换"),
+            FieldDef.sw("chartModRandom", "随机按键"),
+            FieldDef.sw("chartModRandomSpeed", "随机流速"),
+            FieldDef.sw("chartModRandomPos", "随机位置"),
+            FieldDef.sw("chartModSpreadHold", "长条填充"),
+            FieldDef.sw("chartModExtendHold", "长条延长"),
+            FieldDef.sw("chartModCopy", "复制音符"),
+        )),
+        SectionDef("sec-more-chart", "更多", listOf(
+            FieldDef.sw("alphaTint", "透明度染色"),
+            FieldDef.sw("preserveFramebuffer", "拖影效果"),
+            FieldDef.sw("hitFxRandomFlip", "打击特效随机反转"),
+            FieldDef.num("hitFxRandomFlipChance", "反转概率", 0.5),
+            FieldDef.sw("hitFxFollowRotation", "打击特效跟随按键旋转"),
+            FieldDef.sw("waterScreen", "谱面进水"),
+            FieldDef.num("waterOpacity", "水的透明度", 0.5),
+            FieldDef.num("waterFlowSpeed", "水的流速", 0.15),
+            FieldDef.num("waterCellScale", "贴图格子大小", 16),
+            FieldDef.num("waterHp", "按键血量", 1),
+            FieldDef.num("waterDrownDelay", "入水延迟", 1),
+            FieldDef.num("waterDamage", "每次扣血", 1),
+            FieldDef.num("waterDamageInterval", "扣血间隔", 1),
+            FieldDef.num("waterDeathTime", "死亡时长", 0.5),
+            FieldDef.num("waterDeathParticles", "死亡粒子数", 8),
+            FieldDef.num("waterSfxVolume", "水的音效音量", 0.5),
+            FieldDef.num("waterSfxMax", "水的音效并发上限", 500),
+            FieldDef.sw("renderJudgeRange", "判定范围"),
+            FieldDef.sw("judgeRangeNoiseOcclusion", "判定范围被噪域遮蔽", true),
+            FieldDef.num("judgeRangeTime", "判定范围显现时间", 1.0),
+            FieldDef.num("judgeRangeAlpha", "判定范围不透明度", 0.1),
+            FieldDef.num("judgeRangeTransition", "判定范围过渡时间", 0.7),
+            FieldDef.num("judgeRangeWidth", "Tap/Hold 判定范围宽度", 1.9),
+            FieldDef.num("judgeRangeWidthFlick", "Flick/Drag 判定范围宽度", 2.1),
+            FieldDef.num("judgeRangeLength", "判定范围长度", 5.0),
+            FieldDef.color("judgeRangeColor", "判定范围颜色", "#FFFFFF"),
+            FieldDef.sw("renderPendingNote", "待判按键"),
+            FieldDef.color("pendingNoteColor", "待判按键颜色", "#FF2E2E"),
+            FieldDef.sw("blockAreaLava", "岩浆噪域"),
+            FieldDef.sw("flipChart", "谱面颠倒"),
+            FieldDef.sw("flipUi", "界面颠倒"),
+            FieldDef.sw("blockAreaForcePosition", "强制定位"),
+            FieldDef.sw("blockAreaForceShow", "强制定位范围着色"),
+            FieldDef.sw("blockAreaForceInvert", "反向强制定位"),
+            FieldDef.sw("blockAreaForceKeepNoise", "保留原噪域"),
+            FieldDef.num("blockAreaForceHeight", "强制定位矩形高度", 0.2),
+            FieldDef.num("blockAreaForceWidth", "强制定位矩形宽度", 1.9),
+            FieldDef.num("blockAreaForceTime", "强制定位时间窗", 3.0),
+            FieldDef.num("blockAreaForceDelay", "强制定位延后视窗", 0.3),
+            FieldDef.opt("judgeMode", "判定模式", listOf("默认", "强制 Good", "强制 Bad"), "默认"),
+            FieldDef.num("judgeOffset", "判定偏移（毫秒）", 0),
+            FieldDef.opt("speed", "速度", listOf("0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0"), "1"),
+            FieldDef.num("fade", "上隐/下隐", 0),
+            FieldDef.num("mirrorAngle", "镜像角度", 0),
+        )),
+    )
+
+    val allFields: List<FieldDef> = renderSections.flatMap { it.fields } + chartInfoFields + chartSections.flatMap { it.fields }
+
+    /** 键 → 值。包含 UI 槽位键（如 encoder、aspectWidth），不会原样发给引擎。 */
+    val values: LinkedHashMap<String, Any> = LinkedHashMap()
+
+    private val colorKeys: Set<String> = allFields.filter { it.type is FieldType.Color }.map { it.key }.toSet()
+
+    init {
+        reset()
+    }
+
+    fun reset() {
+        values.clear()
+        allFields.forEach { values[it.key] = it.default }
+    }
+
+    fun load(context: Context) {
+        reset()
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_VALUES, null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (values.containsKey(k)) values[k] = obj.get(k)
+            }
+        }
+    }
+
+    fun save(context: Context) {
+        val obj = JSONObject()
+        values.forEach { (k, v) -> obj.put(k, v) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_VALUES, obj.toString()).apply()
+    }
+
+    fun get(key: String): Any = values[key] ?: allFields.first { it.key == key }.default
+
+    fun set(key: String, value: Any) {
+        values[key] = value
+    }
+
+    /** 生成引擎 `Config` JSON。UI 槽位键做一次换算，颜色字符串换成 [r,g,b]。 */
+    fun toEngineJson(base: JSONObject = JSONObject()): String {
+        val out = JSONObject(base.toString())
+        fun put(key: String, value: Any) {
+            if (key in uiOnlyKeys) return
+            out.put(key, if (key in colorKeys) hexToRgb(value as? String) else value)
+        }
+        values.forEach { (k, v) -> put(k, v) }
+
+        // 换算类字段
+        val res = values["resolution"] as? String
+        if (!res.isNullOrBlank()) {
+            val parts = res.split("x", "X", "×")
+            if (parts.size == 2) {
+                val w = parts[0].toIntOrNull()
+                val h = parts[1].toIntOrNull()
+                if (w != null && h != null && w > 0 && h > 0) {
+                    val ar = w.toFloat() / h
+                    out.put("aspectRatio", ar.toDouble())
+                    out.put("resolution", JSONArray().put(w).put(h))
+                }
+            }
+        }
+        val aw = (values["aspectWidth"] as? Number)?.toFloat() ?: 16f
+        val ah = (values["aspectHeight"] as? Number)?.toFloat() ?: 9f
+        if (ah != 0f) out.put("aspectRatio", (aw / ah).toDouble())
+
+        when (values["antiAliasing"] as? String) {
+            "关" -> { out.put("sampleCount", 1); out.put("fxaa", false) }
+            "FXAA (快速近似)" -> { out.put("sampleCount", 1); out.put("fxaa", true) }
+            "2x多重采样" -> { out.put("sampleCount", 2); out.put("fxaa", false) }
+            "4x多重采样" -> { out.put("sampleCount", 4); out.put("fxaa", false) }
+            "16x多重采样" -> { out.put("sampleCount", 16); out.put("fxaa", false) }
+            else -> { out.put("sampleCount", 8); out.put("fxaa", false) }
+        }
+        when (values["encoder"] as? String) {
+            "高压缩 - HEVC/H.265" -> { out.put("hevc", true); out.put("mpeg4", false) }
+            "快速 - MPEG4 (不推荐)" -> { out.put("hevc", false); out.put("mpeg4", true) }
+            else -> { out.put("hevc", false); out.put("mpeg4", false) }
+        }
+        when (values["judgeMode"] as? String) {
+            "强制 Good" -> { out.put("allGood", true); out.put("allBad", false) }
+            "强制 Bad" -> { out.put("allGood", false); out.put("allBad", true) }
+            else -> { out.put("allGood", false); out.put("allBad", false) }
+        }
+        when (values["maxParticles"] as? String) {
+            "中" -> out.put("maxParticles", 25000)
+            "高" -> out.put("maxParticles", 200000)
+            else -> out.put("maxParticles", 5000)
+        }
+        when (values["challengeColor"] as? String) {
+            "白" -> out.put("challengeColor", "white")
+            "绿" -> out.put("challengeColor", "green")
+            "蓝" -> out.put("challengeColor", "blue")
+            "红" -> out.put("challengeColor", "red")
+            "金" -> out.put("challengeColor", "golden")
+            else -> out.put("challengeColor", "rainbow")
+        }
+        val dynamic = values["dynamicBitrateControl"] as? String != "关"
+        out.put("dynamicBitrateControl", dynamic)
+        out.put("bitrate", values["quality"]?.toString() ?: "28")
+        out.put("offset", ((values["offsetMs"] as? Number)?.toDouble() ?: 0.0) / 1000.0)
+        out.put("judgeOffset", ((values["judgeOffset"] as? Number)?.toDouble() ?: 0.0) / 1000.0)
+        out.put("interactive", true)
+        out.put("renderUiPause", values["renderUiPause"] != false)
+        out.put("renderUiCombo", values["renderUiCombo"] != false)
+        out.put("renderUiScore", values["renderUiScore"] != false)
+        out.put("renderUiName", values["renderUiName"] != false)
+        out.put("renderUiDifficulty", values["renderUiDifficulty"] != false)
+        out.put("renderUiLevel", values["renderUiLevel"] != false)
+        out.put("renderUiBar", values["renderUiBar"] != false)
+        out.put("autoplay", values["autoplay"] == true)
+        return out.toString()
+    }
+
+    /** 按渲染面板当前参数生成一组导出规格（编码器 / 质量参数在此生效）。 */
+    fun exportSpec(width: Int, height: Int, fps: Int): com.daogemm.dpr.engine.ExportSpec {
+        val mime = when (get("encoder").toString()) {
+            "高压缩 - HEVC/H.265" -> android.media.MediaFormat.MIMETYPE_VIDEO_HEVC
+            "快速 - MPEG4 (不推荐)" -> android.media.MediaFormat.MIMETYPE_VIDEO_MPEG4
+            else -> android.media.MediaFormat.MIMETYPE_VIDEO_AVC
+        }
+        val quality = get("quality").toString().toIntOrNull() ?: 28
+        return com.daogemm.dpr.engine.ExportSpec(width, height, fps, mime, quality)
+    }
+
+    /** 导出用的引擎配置：自动演示、关交互，其它参数沿用渲染面板。 */
+    fun exportEngineJson(): String {
+        val out = JSONObject(toEngineJson())
+        out.put("autoplay", true)
+        out.put("interactive", false)
+        return out.toString()
+    }
+
+    /** `playStartTime` / `playEndTime` 支持 `12.5` 与 `mm:ss(.ss)` 两种写法。 */
+    fun parseTime(key: String): Float {
+        val raw = get(key).toString().trim()
+        if (raw.isBlank() || raw == "0") return 0f
+        return runCatching {
+            if (raw.contains(":")) {
+                val parts = raw.split(":")
+                var v = 0.0
+                parts.forEach { v = v * 60.0 + it.toDouble() }
+                v
+            } else raw.toDouble()
+        }.getOrDefault(0.0).toFloat()
+    }
+
+    private val uiOnlyKeys = setOf(
+        "preset", "info.name", "info.composer", "info.charter", "info.illustrator",
+        "info.chart", "info.music", "info.illustration", "info.intro", "info.tip",
+        "resolution", "antiAliasing", "encoder", "quality", "maxParticles", "judgeMode",
+        "challengeColor", "dynamicBitrateControl", "offsetMs", "scoreTotal",
+        "fileNameFormat", "aspectWidth", "aspectHeight", "endingLength",
+        "previewStart", "previewEnd", "playStartTime", "playEndTime",
+        "customDifficulty", "judgeRangeTransition", "simplifiedBlockArea", "aggressiveChart",
+    )
+
+    private fun hexToRgb(s: String?): JSONArray {
+        val arr = JSONArray()
+        val v = s?.trim().orEmpty()
+        if (v.startsWith("#") && v.length >= 7) {
+            runCatching {
+                arr.put(v.substring(1, 3).toInt(16) / 255f)
+                arr.put(v.substring(3, 5).toInt(16) / 255f)
+                arr.put(v.substring(5, 7).toInt(16) / 255f)
+                return arr
+            }
+        }
+        return arr.put(1).put(1).put(1)
+    }
+
+}

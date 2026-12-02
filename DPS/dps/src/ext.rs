@@ -451,6 +451,17 @@ pub fn audio_silent() -> bool {
     AUDIO_SILENT.load(Ordering::SeqCst)
 }
 
+/// 离线录制 / 视频导出中。开着时连击标签显示 "DPRecorder"、暂停键隐藏。
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_recording(recording: bool) {
+    RECORDING.store(recording, Ordering::SeqCst);
+}
+
+pub fn recording() -> bool {
+    RECORDING.load(Ordering::SeqCst)
+}
+
 /// wasm 上最终用的是不是浏览器的 WebAudio 后端。
 ///
 /// 页面侧的音效桥（用 `wm_take_hitsounds()` 取名字再用 WebAudio 播）只在引擎自己

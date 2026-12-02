@@ -126,6 +126,9 @@ impl Page for SettingsPage {
                     if pos == 1 {
                         let data = get_data_mut();
                         data.config = Default::default();
+                        // `fullscreen_mode` 这个配置项只在桌面端存在（见 dps/src/config.rs），
+                        // 安卓/iOS 是全屏的应用，没有可切换的窗口模式。
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
                         macroquad::window::set_fullscreen(data.config.fullscreen_mode);
                         BGM_VOLUME_UPDATED.store(true, Ordering::Relaxed);
                         if let Err(err) = save_data() {

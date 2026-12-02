@@ -20,7 +20,9 @@ default = ["log", "play", "video"]
 closed = []
 log = ["dep:tracing-subscriber", "dep:colored"]
 play = []
-video = ["dep:prpr-avc"]
+# 视频背景。开着的平台上：桌面走 `prpr-avc`（libav*），Android 走 MediaCodec
+# （`core/video_android.rs`）—— 后者完全不链 FFmpeg。
+video = []
 wasm_player = []
 
 [dependencies]
@@ -78,7 +80,6 @@ color-thief = "0.2.2"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"], optional = true }
 colored = { version = "2.0.0", optional = true }
 
-prpr-avc = { path = "../prpr-avc", optional = true }
 lazy_static = "1.5.0"
 rustc-hash = "2.1.2"
 
@@ -98,9 +99,15 @@ block = "0.1.6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = "0.1"
+# 与 miniquad 的 Android 后端同一个 ndk-sys 版本，否则 `attach_jni_env` 返回的指针类型对不上。
+ndk-sys = "0.2"
 sasa = { git = "https://github.com/2278535805/sasa", default-features = false, features = ["oboe"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 sasa = { git = "https://github.com/2278535805/sasa" }
+# Android 上不编 FFmpeg：`core/video.rs` 的 `open_video` 在那边走 MediaCodec
+# （`core/video_android.rs`），所以 prpr-avc 只挂到非 Android 目标上，
+# 链接时不会带进任何 libav*。
+prpr-avc = { path = "../prpr-avc" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.23", features = ["rt-multi-thread", "fs"] }

@@ -30,7 +30,6 @@ export const SECTION_IDS = [
   'judge',
   'block-area',
   'water-screen',
-  'lava-fall',
   'performance',
 ] as const;
 export type SectionId = (typeof SECTION_IDS)[number];

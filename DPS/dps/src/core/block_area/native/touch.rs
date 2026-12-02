@@ -136,6 +136,34 @@ impl TouchMask {
         self.slots.iter().any(|slot| slot.finger.is_some() || slot.scale > 0.0)
     }
 
+    /// 所有可见 slot 在屏幕 UV 上的并集包围盒（`x0, y0, x1, y1`，未裁到 0~1 外）。
+    ///
+    /// hover 层只在这块矩形里逐像素合并 —— 整屏扫一帧要几十 M 次双线性采样，
+    /// 一根手指按在噪域上就能把帧率打到个位数。
+    pub fn bounds(&self, aspect: f32) -> Option<(f32, f32, f32, f32)> {
+        let mut acc: Option<(f32, f32, f32, f32)> = None;
+        for slot in &self.slots {
+            if slot.scale <= 0.0 {
+                continue;
+            }
+            let size = SPRITE_HEIGHT * slot.scale;
+            let half_w = size / aspect * 0.5;
+            let half_h = size * 0.5;
+            let rect = (
+                slot.center.x - half_w,
+                slot.center.y - half_h,
+                slot.center.x + half_w,
+                slot.center.y + half_h,
+            );
+            acc = Some(match acc {
+                None => rect,
+                Some(a) => (a.0.min(rect.0), a.1.min(rect.1), a.2.max(rect.2), a.3.max(rect.3)),
+            });
+        }
+        acc.map(|(x0, y0, x1, y1)| (x0.max(0.), y0.max(0.), x1.min(1.), y1.min(1.)))
+            .filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
+    }
+
     /// 一个原生触摸相机像素中心处的 R8 值。调用方把它按 2x2 复制进 effect 尺寸的 aux 纹理。
     pub fn sample(&self, uv: Vec2, aspect: f32) -> u8 {
         let mut result = 0.0_f32;

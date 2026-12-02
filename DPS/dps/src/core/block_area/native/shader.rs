@@ -10,6 +10,8 @@
 //! * hover 材质按 [`super::HOVER_ASSET`] 决定建不建。
 
 use crate::core::block_area::native::mask;
+use crate::core::block_area::native::simple;
+use crate::core::block_area::native::support;
 use crate::core::block_area::native::touch;
 use crate::core::block_area::native::{NativeBlocks, HOVER_ASSET};
 use crate::core::block_area::BlockAreaMaterial;
@@ -36,11 +38,6 @@ pub struct Zone {
     pub active: bool,
     /// Ready 层在 `enableTime` 之前的最后 0.5 秒内选中。
     pub ready: bool,
-    /// Ready 一闪一闪的强度（0~1，只有 [`Self::ready`] 为真时才有意义）。
-    ///
-    /// rpe-next 的 ready 期不是恒亮，而是按 `(1 + cos(φ·6π)) / 2` 闪三次；原生噪域的
-    /// ready 已经在自己的透明度里体现了这一点，填 1 表示「不用再调」。
-    pub ready_mix: f32,
     /// 这一帧处在 `appearTime..enableTime`（「还没生效」那一段）。
     ///
     /// 「岩浆噪域」用它决定这块该印 netherrock 还是 lava：`Disabled` 与 `DisabledOut`
@@ -100,8 +97,6 @@ impl Zone {
             invert: area.is_subtract,
             active,
             ready: !active && time < area.enable_time && time >= area.enable_time - 0.5,
-            // 原生噪域的 ready 已经在 `opacity` 里渐显了，这里不再额外调制。
-            ready_mix: 1.,
             before_enable: !active && time < area.enable_time,
             opacity: if !active && fades_in {
                 ((time - area.appear_time) / 0.5).clamp(0., 1.) as f32
@@ -342,12 +337,18 @@ struct FrameTextures {
     /// 这样场景副本走 GPU 端 `glBlitFramebuffer`，不必读回 CPU。
     scene_pass: Option<miniquad::RenderPass>,
     touch: touch::TouchMask,
+    /// 上一帧 hover 层点亮过的像素矩形（掩码半分辨率网格，`x0,y0,x1,y1`）。
+    /// 只扫这块包围盒，所以松手 / 移开时要把这里清回 0，否则光晕会留在画面上。
+    hover_rect: Option<(usize, usize, usize, usize)>,
     clock: Option<f32>,
     /// 本帧是否走「简化噪域」（由 `native::render_all` 写入，见 `set_fill_style`）。
     simplified: bool,
     /// 掩码纹理对应的**视口矩形**（GL 帧缓冲坐标：x, y, w, h，原点在左下）。
     /// `judge_range.glsl` 用它把 `gl_FragCoord` 折算成掩码 uv —— 掩码覆盖的就是这个视口。
     view: [f32; 4],
+    /// 最终掩码的保守支持域缓存（高性能裁剪）：按 `revision` 缓存，不变就不重扫。
+    /// 用它把硬件 scissor 收到「真正会画出像素的区域」，区域外的 fragment 不进片元着色器。
+    support: support::Cache,
 }
 
 thread_local! {
@@ -581,6 +582,44 @@ pub fn reset_block_effects() {
     });
 }
 
+/// 把最终掩码的保守支持域（UV）映射成屏幕 scissor 矩形。
+///
+/// 照抄 Phira-Pro 的 `support_scissor`：UV 四角经当前投影矩阵变换到裁剪空间，再映射
+/// 到视口的帧缓冲坐标，`floor` 左下、`ceil` 右上，各留 2 px guard，最后与视口求交。
+/// 只接受仿射、有限、`w > 1e-6` 且四角 `w` 相同的投影；透视 / 裁剪 / 非有限直接返回
+/// `None`，回退到不裁剪。
+///
+/// 与上游的两处差异：
+/// * 模型矩阵恒为单位阵（`chart_to_base = Matrix::identity()`），所以只用投影矩阵；
+/// * 这个 macroquad fork 没有 `get_scissor()`，旧 scissor 一律取视口全集。
+fn support_scissor(uv: [f32; 4], aspect: f32, viewport: (i32, i32, i32, i32), target_height: f32) -> Option<(i32, i32, i32, i32)> {
+    let gl = unsafe { get_internal_gl() };
+    let projection = gl.quad_gl.get_projection_matrix();
+    let points = [(uv[0], uv[1]), (uv[2], uv[1]), (uv[2], uv[3]), (uv[0], uv[3])]
+        .map(|(u, v)| projection * vec4(u * 2. - 1., (v * 2. - 1.) / aspect, 0., 1.));
+    // 只接受仿射、有限投影：透视 / 裁剪 W 回退。
+    if points.iter().any(|p| !p.is_finite() || p.w <= 1e-6 || p.w != points[0].w) {
+        return None;
+    }
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+    for p in points {
+        let screen = vec2(
+            viewport.0 as f32 + (p.x / p.w * 0.5 + 0.5) * viewport.2 as f32,
+            target_height - (viewport.1 as f32 + (p.y / p.w * 0.5 + 0.5) * viewport.3 as f32),
+        );
+        lo = lo.min(screen);
+        hi = hi.max(screen);
+    }
+    // 整像素舍入 guard；与视口求交（这个 fork 没有 `get_scissor()`，旧裁剪取视口全集）。
+    let old = (viewport.0, target_height as i32 - viewport.1 - viewport.3, viewport.2, viewport.3);
+    let x0 = (lo.x.floor() as i32).saturating_sub(2).max(old.0);
+    let y0 = (lo.y.floor() as i32).saturating_sub(2).max(old.1);
+    let x1 = (hi.x.ceil() as i32).saturating_add(2).min(old.0.saturating_add(old.2));
+    let y1 = (hi.y.ceil() as i32).saturating_add(2).min(old.1.saturating_add(old.3));
+    Some((x0, y0, x1.saturating_sub(x0).max(0), y1.saturating_sub(y0).max(0)))
+}
+
 pub fn draw_disabled_zones(res: &mut Resource, aspect: f32, zones: &[Zone]) {
     // Unity 的 `_Time` 在一帧内对所有 pass 都是常量。谱面即使在 disabled 层为空时，
     // 也会在音符之前调用这里。
@@ -667,6 +706,12 @@ impl FillStyle {
 /// （`Disabled` 与 `DisabledOut` 喂的是同一个 disabled 通道，一趟里画不出「石头 + 岩浆」两种贴图）。
 /// 官方谱面每块都没有材质覆盖 ⇒ 有效材质全一样，分组退化成改动前的 1~3 趟，逐像素不变。
 fn draw_phases(res: &mut Resource, aspect: f32, zones: &[Zone], time: f32, disabled: bool, touches: &[(u64, Vec2)]) {
+    // 低性能噪域（照抄 Phira-Pro 的 `block_area_simple`）：不上传纹理、不拷场景、
+    // 不跑特效着色器，只用默认材质画纯色三角形。低端机 / 掉帧时换这条路径。
+    if res.config.block_area_simple {
+        simple::draw(aspect, zones, disabled);
+        return;
+    }
     let global_simplified = res.config.simplified_block_area || FRAME.with(|frame| frame.borrow().simplified);
     // 「判定范围让位」/「强制定位」的合成块（`judge_cover > 0`）只参与掩码
     //（`Masks::judge_cover`），**不参与绘制**：它们若混进 `zones`，材质缺失时的
@@ -765,6 +810,9 @@ fn draw_layer_at(
         gl.quad_context.screen_size()
     };
     let viewport = gl.quad_gl.get_viewport().unwrap_or((0, 0, width as i32, height as i32));
+    // 帧缓冲全高（f32）：下面 `width`/`height` 会被遮蔽成视口的 usize 尺寸，
+    // `support_scissor` 需要这个来做 y 翻转。
+    let target_height = height;
     // 官方顶点着色器假定**顶点坐标本身就是 chart 归一化坐标**（x∈[-1,1]、
     // y∈[-1/aspect,1/aspect]、y 向上），`fieldUV = position.xy * vec2(0.5, uView.z*0.5) + 0.5`
     // 与 `sceneUV` 都建立在这一点上。但 DPS 的基础空间由**当前相机**决定，默认是
@@ -875,14 +923,50 @@ fn draw_layer_at(
         // 颜色是整帧的性质（`uColored` 在材质里是编译期常量），由掩码那一步写好。
         let colored = frame.masks.colored;
         let m = m[material_index(disabled, hover, colored)];
-        if hover {
-            let bw = frame.masks.width / 2;
-            let bh = frame.masks.height / 2;
-            for y in 0..bh {
-                for x in 0..bw {
+        // 「噪域打击效果」的 hover 层：官方是把一张 44x44 的贴图铺在手指位置上，
+        // 逐像素合并进 aux 纹理的 alpha。这里**只扫所有可见 slot 的并集包围盒** ——
+        // 早先是整屏逐像素 × 10 个 slot × 双线性，2K 屏上每帧几十 M 次采样，一按噪域就掉到个位数帧。
+        // 包围盒之外的像素不会被写到，所以上一帧亮过的区域必须显式清掉（掩码没重栅格化时
+        // `aux_rgba` 不会自己归零）。
+        let mut aux_dirty = false;
+        let (bw, bh) = (frame.masks.width / 2, frame.masks.height / 2);
+        let hover_rect = if hover {
+            frame
+                .touch
+                .bounds(width as f32 / height as f32)
+                .map(|(x0, y0, x1, y1)| {
+                    let to_px = |v: f32, n: usize| ((v * n as f32).floor() as isize).clamp(0, n as isize) as usize;
+                    (to_px(x0, bw), to_px(y0, bh), to_px(x1, bw).max(1), to_px(y1, bh).max(1))
+                })
+                .filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
+        } else {
+            None
+        };
+        // 先清上一次亮过的区域（松手时也要清一次，否则那圈光晕会一直留在画面上）。
+        if let Some((x0, y0, x1, y1)) = frame.hover_rect {
+            for y in y0..y1.min(bh) {
+                for x in x0..x1.min(bw) {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let i = ((y * 2 + dy) * frame.masks.width + x * 2 + dx) * 4 + 3;
+                            frame.masks.aux_rgba[i] = 0;
+                        }
+                    }
+                }
+            }
+            aux_dirty = true;
+        }
+        frame.hover_rect = hover_rect;
+        if let Some((x0, y0, x1, y1)) = hover_rect {
+            let aspect = width as f32 / height as f32;
+            for y in y0..y1.min(bh) {
+                for x in x0..x1.min(bw) {
                     let value = frame
                         .touch
-                        .sample(vec2((x as f32 + 0.5) / bw as f32, (y as f32 + 0.5) / bh as f32), width as f32 / height as f32);
+                        .sample(vec2((x as f32 + 0.5) / bw as f32, (y as f32 + 0.5) / bh as f32), aspect);
+                    if value == 0 {
+                        continue;
+                    }
                     for dy in 0..2 {
                         for dx in 0..2 {
                             let i = ((y * 2 + dy) * frame.masks.width + x * 2 + dx) * 4 + 3;
@@ -891,6 +975,7 @@ fn draw_layer_at(
                     }
                 }
             }
+            aux_dirty = true;
         }
         let dim = (width as u32, height as u32);
         let effect_dim = (frame.masks.width as u32, frame.masks.height as u32);
@@ -920,7 +1005,7 @@ fn draw_layer_at(
             if let Some(old) = frame.aux.replace(texture) {
                 old.delete();
             }
-        } else if hover || frame.uploaded_masks != Some(frame.masks.revision) {
+        } else if aux_dirty || frame.uploaded_masks != Some(frame.masks.revision) {
             frame
                 .aux
                 .unwrap()
@@ -1069,11 +1154,34 @@ fn draw_layer_at(
         // 皮肤包自带噪域贴图时也按「岩浆噪域」那套强制关闭三项（理由见 `set_fill_style`）
         let lava_on = res.config.block_area_lava || res.res_pack.noise.is_some();
         set_fill_style(m, disabled, simplified, invert, &res.config, lava_on, fill);
+        // 高性能裁剪（照抄 Phira-Pro 的 bbox 路径）：把硬件 scissor 收到「最终掩码上
+        // 真正会画出像素的区域」，区域外的 fragment 根本不进片元着色器。被 scissor 拒绝的
+        // 像素在最终掩码上为 0，原着色器对它们的输出也是 0 / discard，所以不改画质。
+        // hover 时位移会引入额外的支持域，回退到不裁剪。
+        let clips = if !hover {
+            let FrameTextures { masks, support, .. } = &mut *frame;
+            support.update(&masks.rgba, &masks.aux_rgba, masks.width, masks.height, masks.revision);
+            let bounds = if disabled { support.disabled } else { support.active };
+            bounds
+                .and_then(|b| support_scissor(b.uv(masks.width, masks.height), aspect, viewport, target_height))
+                .map(|clip| vec![clip])
+        } else {
+            None
+        };
         // `chart_to_base` 把这台四边形从 chart 归一化空间送到当前基础空间：全屏四边形
         // 就是 chart 空间的 (-1,-1/aspect)-(1,1/aspect)，于是官方顶点着色器逐字成立。
         res.apply_model_of(&chart_to_base, |_| {
             gl_use_material(m);
-            draw_rectangle(-1., -1. / aspect, 2., 2. / aspect, WHITE);
+            // 保持同一个四边形：切碎几何会改顶点插值，把几个 spark/noise 纹素挪到另一帧。
+            if let Some(clips) = &clips {
+                for clip in clips {
+                    unsafe { get_internal_gl() }.quad_gl.scissor(Some(*clip));
+                    draw_rectangle(-1., -1. / aspect, 2., 2. / aspect, WHITE);
+                }
+                unsafe { get_internal_gl() }.quad_gl.scissor(None);
+            } else {
+                draw_rectangle(-1., -1. / aspect, 2., 2. / aspect, WHITE);
+            }
             gl_use_default_material();
             // 马上冲刷。绘制是延迟到帧末才真正执行的，而 `uMasks` 是材质上的**同一张**
             // 纹理：简化模式把「普通块」和「减算块」分成两趟（`draw_phases`），两趟的
@@ -1327,7 +1435,6 @@ mod tests {
             invert: false,
             active: true,
             ready: false,
-            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,
@@ -1357,7 +1464,6 @@ mod tests {
             invert: false,
             active: true,
             ready: false,
-            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,

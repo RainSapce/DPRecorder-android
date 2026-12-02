@@ -575,6 +575,7 @@ impl GameScene {
         } else {
             Self::load_chart(fs.deref_mut(), &info, &config).await?
         };
+        crate::diag!("game: chart parsed, {} lines", chart.lines.len());
         let effects = std::mem::take(&mut chart.extra.global_effects);
         if config.fxaa {
             chart
@@ -598,6 +599,7 @@ impl GameScene {
         )
         .await
         .context("Failed to load resources")?;
+        crate::diag!("game: resources ok");
 
         if matches!(format, ChartFormat::Rpe) {
             res.info.line_length *= 4000. / RPE_WIDTH / 6.;
@@ -631,8 +633,10 @@ impl GameScene {
             }
         });
         res.fonts = std::mem::take(&mut chart.fonts);
+        crate::diag!("game: hitsounds ok");
 
         let music = Self::new_music(&mut res)?;
+        crate::diag!("game: music player ok");
 
         // 「雪降SP」特殊演出：收一份全曲音符时刻表（伪装阶段的进度条与倒滚窗口都要用），
         // 音量进度条按整曲响度的高分位归一化。没开这个模式就都省掉。
@@ -1222,7 +1226,8 @@ impl GameScene {
                     .draw();
             }
         });
-        if res.config.render_ui_pause {
+        // 录制 / 导出时隐藏暂停键（成片里不该出现交互控件）。
+        if res.config.render_ui_pause && !crate::ext::recording() {
             self.chart.with_element(ui, res, UIElement::Pause, Some((pause_center.x - pause_w * 1.5, pause_center.y - pause_h * 0.5)), Some((pause_center.x - pause_w * 1.5, pause_center.y - pause_h * 0.5)), |ui, color| {
                 let c = Color { a: color.a * c.a, ..color };
                 // 「报应SP」：左上角原本的暂停图标换成手写的 WOW!（这个位置在实机上是这张图）
@@ -1318,6 +1323,11 @@ impl GameScene {
                 self.chart.with_element(ui, res, UIElement::Combo, Some((0., btm + ct.y)), Some((0., btm + ct.y)), |ui, color| {
                     if res.config.combo == "debug.uncovertext.autoplay" {
                         draw_text_aligned(ui, "COMBO", 0., btm + ct.y, (0.5, 0.5), 0.34 * scale_ratio, Color { a: color.a * c.a, ..color });
+                        return;
+                    }
+                    // 录制 / 导出时标签换成 DPRecorder（与桌面版 DPR 一致）。
+                    if crate::ext::recording() {
+                        draw_text_aligned(ui, "DPRecorder", 0., btm + ct.y, (0.5, 0.5), 0.34 * scale_ratio, Color { a: color.a * c.a, ..color });
                         return;
                     }
                     if (cfg!(feature = "play") && res.config.autoplay()) || validate_combo(&res.config.combo) || res.config.combo.len() > 50 {
@@ -1439,12 +1449,6 @@ impl GameScene {
                 ui.fill_rect(Rect::new(-aspect_ratio + dest - hw, top, hw * 2., height), Color::new(0.95, 0.95, 0.95, color.a * c.a));
             });
         }
-        Ok(())
-    }
-
-    fn render_debug_ui(&self, ui: &mut Ui) {
-        let res = &self.res;
-        let aspect_ratio = res.aspect_ratio;
         if res.config.chart_debug_ui {
             // 「界面调试」的浮层：按键数量与实时 BPM 各占一行，整块按锚点居中。
             let mut lines: Vec<String> = Vec::new();
@@ -1504,7 +1508,7 @@ impl GameScene {
                 // 逐行画、每行各自按锚点居中 —— `centered_multiline` 在没有 max_width 时按无限宽排版，
                 // 行会挤到左边缘去，不能用来做「整块居中」。
                 let size = res.config.chart_debug_ui_size.max(0.);
-                let color = Color::new(1., 1., 1., res.config.chart_debug_ui_alpha.clamp(0., 1.) * res.alpha);
+                let color = Color::new(1., 1., 1., res.config.chart_debug_ui_alpha.clamp(0., 1.) * c.a);
                 let x = aspect_ratio * res.config.chart_debug_ui_anchor_x;
                 let y = -res.config.chart_debug_ui_anchor_y;
                 let line_height = ui.text("Ag").size(size).measure().h * 1.05;
@@ -1515,6 +1519,7 @@ impl GameScene {
                 }
             }
         }
+        Ok(())
     }
 
     fn overlay_ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
@@ -1919,6 +1924,35 @@ impl GameScene {
                 self.music.play().ok();
             }
         });
+    }
+
+    /// 方块（噪域）图层 —— 背景层，画在判定线、音符与所有界面元素**之前**。
+    ///
+    /// 噪域图层画的是「一个全屏四边形 + 逐像素掩码」，四边形经 `chart_to_base` 变换后的
+    /// clip 范围就是它真正铺满的区域。若沿用界面那台相机（`zoom = vec2(asp2_ui * ratio, -ratio)`），
+    /// `chart_to_base` 里的 `k = ratio` 会把复合矩阵变成 `diag(k, k * aspect)` ⇒ 四边形只盖住
+    /// 屏幕中央 `k × k` 那块，`chartRatio < 1` 时噪域就被生生切在一个居中矩形里。所以这里
+    /// 单独设一趟 `zoom = vec2(1., -aspect)` 并让 `chart_to_base` 取单位阵：四边形
+    /// `draw_rectangle(-1., -1./aspect, 2., 2./aspect)` 的 clip 就是 `±1`，铺满整屏；
+    /// 谱面缩放整条交给掩码（`render_displaced` 按 `block_area_chart_scale` 缩放方块几何）。
+    ///
+    /// 拖影（`preserve_framebuffer`）下噪域不能画进累积缓冲：它每帧都是一层半透明叠加
+    /// （方块材质是 `One / OneMinusSrcAlpha`，禁用层更是纯加算），叠进累积缓冲就等于每帧
+    /// 再叠一次，几帧就烧成一片白 —— 那种模式改在拷屏之后单独画一次。
+    fn render_noise_layer(&mut self, trail: bool) {
+        if trail {
+            return;
+        }
+        set_camera(&Camera2D {
+            zoom: vec2(1., self.res.aspect_ratio),
+            render_target: self.res.chart_onto(),
+            ..Default::default()
+        });
+        // 视口放开成「整张目标」（`apply_viewport(0, 0, pass_w, pass_h)`）。
+        self.gl.quad_gl.viewport(None);
+        self.chart.render_block_area(&mut self.res);
+        // 「屏幕进水」：同一台相机、同一层（在噪域之上）再盖一层水贴图。
+        crate::core::water::draw_water(&mut self.res);
     }
 }
 
@@ -2350,11 +2384,6 @@ impl Scene for GameScene {
             res.config.chart_ratio
         };
 
-        let has_noise_skin = self.chart.has_noise_skin() && res.config.render_block_area;
-        if res.has_noise_skin != has_noise_skin {
-            res.has_noise_skin = has_noise_skin;
-            res.last_vp = (0, 0, 0, 0);
-        }
         if res.update_size(ui.viewport) || self.mode == GameMode::View {
             set_camera(&res.camera);
         }
@@ -2363,10 +2392,16 @@ impl Scene for GameScene {
         // 所以拖影里 `sample_count` 一律当 1 用（`Resource::update_size` 也不再建
         // 多重采样那张 `chart_target`）。
         let trail = res.config.preserve_framebuffer;
-        let msaa = res.config.sample_count > 1 && !trail;
+        let msaa = res.config.sample_count > 1 && !trail && !res.export_target.is_some();
+
+        // 导出模式：画面渲到导出 FBO，视口按 FBO 尺寸算。
+        let exporting = res.export_target.is_some();
 
         // camera setup
-        let ui_viewport = if res.config.low_resolution_mode {
+        let ui_viewport = if exporting {
+            let t = res.export_target.unwrap();
+            (0, 0, t.texture.width() as i32, t.texture.height() as i32)
+        } else if res.config.low_resolution_mode {
             (ui.viewport.0 / 2, ui.viewport.1 / 2, ui.viewport.2 / 2, ui.viewport.3 / 2)
         } else {
             ui.viewport
@@ -2393,7 +2428,7 @@ impl Scene for GameScene {
             res.keep_target = None;
         }
         // 谱面这一帧是否走离屏目标（而不是直接画在屏幕上）。
-        let offscreen = trail || res.chart_target.is_some();
+        let offscreen = exporting || trail || res.chart_target.is_some();
         let viewport_window = Some(ui_viewport);
         let viewport_chart = if offscreen {
             Some((vp.0 - ui_viewport.0, vp.1 - ui_viewport.1, vp.2, vp.3))
@@ -2407,7 +2442,9 @@ impl Scene for GameScene {
         let asp2_ui_window = ui_viewport.3 as f32 / ui_viewport.2 as f32;
 
         // 拖影画进累积缓冲（单采样纹理），不走 `chart_target` 那张多重采样 FBO。
-        let chart_onto = if trail {
+        let chart_onto = if exporting {
+            res.export_target
+        } else if trail {
             res.keep_target.as_ref().map(|it| it.output())
         } else {
             res.chart_target
@@ -2484,27 +2521,13 @@ impl Scene for GameScene {
 
         let chart_zoom = if res.config.chart_ratio < 1. { vec2(asp2_chart / asp2_window * ratio, -asp2_chart * ratio) } else { vec2(1. * ratio, -asp2_chart * ratio) };
         let chart_viewport = if res.config.chart_ratio < 1. { viewport_window } else { viewport_chart };
-        let effect_chart_rect = {
-            let (x, y, w, h) = if res.config.chart_ratio < 1. {
-                (0, 0, ui_viewport.2, ui_viewport.3)
-            } else {
-                viewport_chart.unwrap_or(ui_viewport)
-            };
-            let half_w = w as f32 * chart_zoom.x.abs().min(1.) * 0.5;
-            let half_h = h as f32 * (chart_zoom.y.abs() / res.aspect_ratio).min(1.) * 0.5;
-            let center_x = x as f32 + w as f32 * 0.5;
-            let center_y = y as f32 + h as f32 * 0.5;
-            let left = (center_x - half_w).round() as i32;
-            let bottom = (center_y - half_h).round() as i32;
-            (left, bottom, (center_x + half_w).round() as i32 - left, (center_y + half_h).round() as i32 - bottom)
-        };
         // 噪域图层用的是它自己那台相机的投影矩阵反解（见 `shader.rs::draw_layer_at`），
         // 于是谱面按 `chartRatio` 放大/缩小时噪域纹丝不动。这里把谱面相机相对噪域相机的
         // 缩放比（`ratio` × 两侧视口尺寸比）记下来，噪域图层再乘回去就跟谱面同步了。
         // `chartRatio == 1.` 时两个视口相同、`ratio` 也是 1.`，结果恒为 `[1., 1.]`。
         {
-            let vp_chart_eff = chart_viewport.unwrap_or(ui.viewport);
-            res.block_area_chart_scale = [ratio * vp_chart_eff.2 as f32 / ui.viewport.2 as f32, ratio * vp_chart_eff.3 as f32 / ui.viewport.3 as f32];
+            let vp_chart_eff = chart_viewport.unwrap_or(ui_viewport);
+            res.block_area_chart_scale = [ratio * vp_chart_eff.2 as f32 / ui_viewport.2 as f32, ratio * vp_chart_eff.3 as f32 / ui_viewport.3 as f32];
         }
 
         if res.config.render_bg_dim && res.config.chart_ratio < 1. {
@@ -2525,7 +2548,7 @@ impl Scene for GameScene {
         } else {
             0.
         };
-        let chart_camera = Camera2D {
+        set_camera( &Camera2D {
             zoom: chart_zoom,
             viewport: chart_viewport.map(|(x, y, w, h)| {
                 if res.info.fold_animation && matches!(self.state, State::Starting) {
@@ -2545,10 +2568,44 @@ impl Scene for GameScene {
             }),
             rotation: angle.to_degrees(),
             ..Default::default()
-        };
-        set_camera(&chart_camera);
+        });
         self.gl.quad_gl.render_pass(chart_onto.map(|it| it.render_pass));
-        res.line_debug_labels.clear();
+        // 噪域图层（`render_noise_layer` 的内联展开）：`res` 已被上面借出，
+        // 不能 `self.render_noise_layer(...)`（`&mut self` 会二次借 `self.res`）。
+        if !trail {
+            set_camera(&Camera2D {
+                zoom: vec2(1., res.aspect_ratio),
+                render_target: res.chart_onto(),
+                ..Default::default()
+            });
+            self.gl.quad_gl.viewport(None);
+            self.chart.render_block_area(res);
+            crate::core::water::draw_water(res);
+        }
+        // 上面的噪域已经写完，这一趟重新指定谱面相机 + 渲染目标（噪域那趟把
+        // `viewport` 放开成了整张目标）。
+        set_camera( &Camera2D {
+            zoom: chart_zoom,
+            viewport: chart_viewport.map(|(x, y, w, h)| {
+                if res.info.fold_animation && matches!(self.state, State::Starting) {
+                    let scale_x = (1. - (1. - time / Self::BEFORE_TIME).clamp(0., 1.).powi(3)).powf(2.0) as f32;
+                    let new_w = (w as f32 * scale_x).round() as i32;
+                    let dx = (w - new_w) / 2;
+                    (x + dx, y, new_w, h)
+                } else if res.info.fold_animation && matches!(self.state, State::Ending) {
+                    let t = time - res.track_length - WAIT_TIME;
+                    let scale_x = (1. - (t / (Self::WAIT_AFTER_TIME)).clamp(0., 1.).powi(2)).powf(2.0) as f32;
+                    let new_w = (w as f32 * scale_x).round() as i32;
+                    let dx = (w - new_w) / 2;
+                    (x + dx, y, new_w, h)
+                } else {
+                    (x, y, w, h)
+                }
+            }),
+            rotation: angle.to_degrees(),
+            ..Default::default()
+        });
+        self.gl.quad_gl.render_pass(chart_onto.map(|it| it.render_pass));
         self.chart.render(ui, res);
 
         // 打击特效（`emitter`）与坏键标记跟谱面同一层：拖影下必须画进累积缓冲。
@@ -2569,7 +2626,7 @@ impl Scene for GameScene {
                 ..Default::default()
             });
             for effect in &self.chart.extra.effects {
-                effect.render(res, effect_chart_rect);
+                effect.render(res);
             }
             // 「Message SP」：整套演出盖在谱面自带 effects 之后、界面之前 ——
             // 它压的是背景与谱面（判定线、音符、粒子），界面不该跟着一起反相或白掉。
@@ -2591,41 +2648,12 @@ impl Scene for GameScene {
             ui.flip_ui = false;
         }
 
-        // 方块图层：放在最高层 —— 压在分数 / 连击 / 暂停键（`renderUiPause` 等）以及
-        // 判定线、音符之上。必须在上面那次 MSAA `blit()` 之后，所以直接写已解析的
-        // `chart_target.output()`（见 `Chart::render_block_area`）。
-        //
-        // 相机单独设一趟：噪域图层画的是「一个全屏四边形 + 逐像素掩码」，四边形经
-        // `chart_to_base` 变换后的 clip 范围就是它真正铺满的区域。若沿用上面那台 UI 相机
-        // （`zoom = vec2(asp2_ui * ratio, -ratio)`），`chart_to_base` 里的 `k = ratio` 会把
-        // 复合矩阵变成 `diag(k, k * aspect)` ⇒ 四边形只盖住屏幕中央 `k × k` 那块，
-        // `chartRatio < 1` 时噪域就被生生切在一个居中矩形里（1280x720、ratio=0.53 时正好
-        // 678x381，证据 `out\ba\scheck\hate_cr053_2.png`）。这里改成 `zoom = vec2(1., -aspect)`
-        // 并让 `chart_to_base` 取单位阵：四边形 `draw_rectangle(-1., -1./aspect, 2., 2./aspect)`
-        // 的 clip 就是 `±1`，铺满整屏；谱面缩放整条交给掩码（`render_displaced` 按
-        // `block_area_chart_scale` 缩放方块几何），于是原本落在可视区外的方块也能画出来。
-        // 拖影下噪域不能画进累积缓冲：它每帧都是一层半透明叠加（方块材质是
-        // `One / OneMinusSrcAlpha`，禁用层更是纯加算），叠进累积缓冲就等于每帧再叠一次，
-        // 几帧就烧成一片白。这两种模式改成等累积画面拷到屏幕之后再画 —— 那时它采样到的
-        // 是当帧（含残影）的画面，画完即弃，不会回头污染累积缓冲。
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., self.res.aspect_ratio),
-                render_target: self.res.chart_onto(),
-                ..Default::default()
-            });
-            // 视口放开成「整张目标」（`apply_viewport(0, 0, pass_w, pass_h)`）。
-            self.gl.quad_gl.viewport(None);
-            // 噪域是加算混合的整屏后处理，叠进累积缓冲会逐帧加亮、几帧就糊成一片白，
-            // 所以两种模式都只在拷屏之后画一次（见下面 `noise_on_screen`）。
-            if !trail {
-                self.chart.render_block_area(&mut self.res);
-                // 「屏幕进水」：同一台相机、同一层（在噪域之上）再盖一层水贴图。
-                crate::core::water::draw_water(&mut self.res);
-                // 「谱面进岩浆」：再盖一层岩浆块（叠在水面之上）。
-                crate::core::lava::draw_lava(&mut self.res);
-            }
-        }
+        // 方块（噪域）图层已经在谱面那一趟**之前**画掉了（见上面 `render_noise_layer`）：
+        // 原版把方块放在背景层，判定线、音符、分数 / 连击 / 曲名 / 难度全都压在它上面。
+        // 早先这里画在 `self.ui()` 之后（「最高层」），结果是谱面里的噪域直接把 HUD 糊掉 ——
+        // 曲名与难度只剩下被溶解出的描边，看上去就是「黑色界面上的黑字」。
+        // 拖影模式例外：噪域是加算的整屏后处理，叠进累积缓冲会逐帧加亮，所以它仍在拷屏之后单独画一次。
+
 
         if !self.res.no_effect && !self.effects.is_empty() {
             set_camera(&Camera2D {
@@ -2633,7 +2661,7 @@ impl Scene for GameScene {
                 ..Default::default()
             });
             for effect in &self.effects {
-                effect.render(&mut self.res, effect_chart_rect);
+                effect.render(&mut self.res);
             }
         }
 
@@ -2683,29 +2711,6 @@ impl Scene for GameScene {
             self.chart.render_pending_tint(ui, &mut self.res);
         }
 
-        // 「噪域画在着色器上层」：方块/描边是加算混合的，被全局双色着色器压过一遍之后
-        // 就只剩浅灰，看不出噪域在动哪儿。开关打开时在着色器**之后**再把噪域图层铺一遍 ——
-        // 这一层不覆写任何材质参数，纯粹是同一份噪域再画一次，叠在着色器成品之上。
-        if self.res.config.block_area_reveal && !trail {
-            set_camera(&Camera2D {
-                zoom: vec2(1., self.res.aspect_ratio),
-                render_target: self.res.chart_onto(),
-                ..Default::default()
-            });
-            self.gl.quad_gl.viewport(None);
-            self.chart.render_noise_reveal(&self.res);
-        } else if !self.res.no_effect && self.effects.iter().any(|effect| effect.is_active())
-            && self.res.config.render_block_area && self.res.config.block_area_draw_on_top
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., self.res.aspect_ratio),
-                render_target: self.res.chart_onto(),
-                ..Default::default()
-            });
-            self.gl.quad_gl.viewport(None);
-            self.chart.render_block_area(&mut self.res);
-        }
-
         // 「QZKAGO」：整屏异象闪现。素材是游戏自己的整屏截图，因此画在整帧的最后，
         // 连判定线、按键与界面一起盖住（相机会话与最后拷屏那一趟一致）。
         {
@@ -2718,41 +2723,13 @@ impl Scene for GameScene {
             crate::core::qzkago_sp::render(&mut self.res);
         }
 
-        if !self.res.line_debug_labels.is_empty() {
-            set_camera(&Camera2D { render_target: self.res.chart_onto(), ..chart_camera });
-            for label in self.res.line_debug_labels.drain(..) {
-                self.gl.quad_gl.push_model_matrix(crate::ext::nalgebra_to_glm(&label.model));
-                ui.text(label.text)
-                    .pos(0., -label.size * 0.1)
-                    .anchor(0.5, 1.)
-                    .size(label.size)
-                    .color(label.color)
-                    .draw();
-                self.gl.quad_gl.pop_model_matrix();
-            }
-        }
-
-        if self.res.config.chart_debug_ui {
-            set_camera(&Camera2D {
-                zoom: if self.res.config.chart_ratio < 1. {
-                    vec2(asp2_ui_window * ratio, -ratio)
-                } else {
-                    vec2(asp2_ui * ratio, -ratio)
-                },
-                viewport: chart_viewport,
-                render_target: self.res.chart_onto(),
-                ..Default::default()
-            });
-            ui.flip_ui = flip_ui;
-            self.render_debug_ui(ui);
-            ui.flip_ui = false;
-        }
-
         // 拖影的噪域与屏幕进水补画在拷屏之后（累积缓冲不能被它们污染），画完即弃。
-        let noise_on_screen = trail;
+                let noise_on_screen = trail;
 
         // 拖影要把累积缓冲整块拷到屏幕。
-        let copy_target = if trail {
+        let copy_target = if self.res.export_target.is_some() {
+            None
+        } else if trail {
             self.res.keep_target.as_ref().map(|it| it.output())
         } else {
             self.res.chart_target.as_ref().map(|it| it.output())
@@ -2760,7 +2737,6 @@ impl Scene for GameScene {
         if copy_target.is_some()
             && (trail
                 || !self.res.no_effect
-                || self.res.has_noise_skin
                 || msaa
                 || self.res.config.low_resolution_mode)
         {
@@ -2792,12 +2768,7 @@ impl Scene for GameScene {
                     });
                     self.gl.quad_gl.viewport(None);
                     self.chart.render_block_area(&mut self.res);
-                    if self.res.config.block_area_reveal {
-                        self.chart.render_noise_reveal(&self.res);
-                    }
                     crate::core::water::draw_water(&mut self.res);
-                    // 「谱面进岩浆」：拖影路径同样在拷屏之后补画（见上面 `noise_on_screen` 那条注释）。
-                    crate::core::lava::draw_lava(&mut self.res);
                 }
             }
         } else {

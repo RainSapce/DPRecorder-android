@@ -1,0 +1,8 @@
+.gradle/
+build/
+local.properties
+app/src/main/jniLibs/
+# 生成的资源副本（syncEngineAssets 从仓库根 assets/ 平铺过来）
+app/src/main/assets/*
+*.iml
+.idea/

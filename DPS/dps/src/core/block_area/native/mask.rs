@@ -525,14 +525,6 @@ impl Masks {
             // 之后逐像素结果完全相同，但省掉每格两次浮点除法 / 一次 `round`。
             let add = unorm(opacity);
             let add_green = unorm(0.1 * z.opacity);
-            // ready 一层的强度再乘一遍闪烁系数：rpe-next 的 ready 期按 `(1 + cos(φ·6π)) / 2`
-            // 闪三次，`ready_mix == 1` 的原生噪域则与原来逐字节相同。
-            let ready_add = if z.ready_mix >= 1. { add } else { unorm(opacity * z.ready_mix) };
-            let ready_add_green = if z.ready_mix >= 1. {
-                add_green
-            } else {
-                unorm(0.1 * z.opacity * z.ready_mix)
-            };
             let ready_layer = 4 + usize::from(z.invert);
             let ready = z.ready;
             let green = z.invert && !z.active;
@@ -569,9 +561,9 @@ impl Masks {
                     }
                     if ready {
                         let cell = &mut layers[ready_layer];
-                        cell[i] = cell[i].saturating_add(ready_add);
+                        cell[i] = cell[i].saturating_add(add);
                         if ready_green_on {
-                            ready_green[i] = ready_green[i].saturating_add(ready_add_green);
+                            ready_green[i] = ready_green[i].saturating_add(add_green);
                         }
                     }
                 }
@@ -891,7 +883,7 @@ fn noise(uv: [f32; 2]) -> f32 {
 }
 
 /// 按行求旋转矩形覆盖的 x 半开区间（`write(y, first, last)`）。
-pub(in crate::core::block_area) fn raster_rows(width: usize, height: usize, aspect: f32, zone: &Zone, mut write: impl FnMut(usize, usize, usize)) {
+fn raster_rows(width: usize, height: usize, aspect: f32, zone: &Zone, mut write: impl FnMut(usize, usize, usize)) {
     if zone.half.x <= 0. || zone.half.y <= 0. {
         return;
     }
@@ -975,7 +967,6 @@ mod tests {
             invert,
             active: true,
             ready: false,
-            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,

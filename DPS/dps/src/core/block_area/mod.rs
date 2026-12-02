@@ -21,10 +21,8 @@
 //! 只是逐帧覆写 uniform 把它降级成纯色。细节见 [`native`] 与 `blockArea/NATIVE_PORT.md`。
 
 mod layers;
-pub(super) mod native;
-pub(super) mod next;
-pub(super) mod reveal;
-pub(crate) mod skin;
+mod native;
+mod next;
 pub mod simple;
 
 pub use layers::{NoiseLayer, NoiseLayers};

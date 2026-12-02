@@ -763,13 +763,6 @@ impl NoteBuffer {
     }
 }
 
-pub(crate) struct LineDebugLabel {
-    pub text: String,
-    pub model: Matrix,
-    pub size: f32,
-    pub color: Color,
-}
-
 pub struct Resource {
     pub config: Config,
     pub info: ChartInfo,
@@ -810,7 +803,9 @@ pub struct Resource {
     pub disable_hit_fx: bool,
 
     pub chart_target: Option<MSRenderTarget>,
-    pub(super) effect_input: Option<super::effect::EffectInput>,
+    /// 导出模式下的离屏渲染覆写：不为 `None` 时 `chart_onto()` 直接返回它，
+    /// 跳过 `chart_target` / `keep_target` 那套多重采样管线，保证最终画面落到导出 FBO。
+    pub export_target: Option<macroquad::texture::RenderTarget>,
 
     /// 「拖影效果」专用的一张整屏缓冲：它自己就是上一帧的画面。
     ///
@@ -825,7 +820,6 @@ pub struct Resource {
     pub keep_target: Option<MSRenderTarget>,
 
     pub no_effect: bool,
-    pub(crate) has_noise_skin: bool,
 
     pub note_buffer: RefCell<NoteBuffer>,
 
@@ -877,7 +871,6 @@ pub struct Resource {
 
 
     pub model_stack: Vec<Matrix>,
-    pub(crate) line_debug_labels: Vec<LineDebugLabel>,
     #[cfg(feature = "play")]
     pub shake_play_mode_deque: VecDeque<(f64, f32)>, // time, acceleration
     #[cfg(feature = "play")]
@@ -950,6 +943,7 @@ impl Resource {
         let res_pack = ResourcePack::from_path(config.res_pack_path.as_ref())
             .await
             .context("Failed to load resource pack")?;
+        crate::diag!("resource: res_pack ok");
         let vec2_ratio = vec2(1., -config.aspect_ratio.unwrap_or(info.aspect_ratio));
         let camera = Camera2D {
             target: vec2(0., 0.),
@@ -958,7 +952,9 @@ impl Resource {
         };
 
         let mut audio = create_audio_manger(&config)?;
+        crate::diag!("resource: audio manager ok");
         let music = AudioClip::new(fs.load_file(&info.music).await?)?;
+        crate::diag!("resource: music decoded, {:.2}s", music.length());
         let music_length = music.length();
         let track_length = config.play_end_time.unwrap_or(music_length).min(music_length);
         let buffer_size = Some(BUFFER_SIZE);
@@ -991,7 +987,8 @@ impl Resource {
         let health = Health::new(config.health_mode.clone().unwrap_or_default());
 
         macroquad::window::gl_set_drawcall_buffer_capacity(MAX_SIZE * 4, MAX_SIZE * 6);
-        Ok(Self {
+        crate::diag!("resource: loading textures");
+        let res = Self {
             config,
             info,
             aspect_ratio,
@@ -1031,10 +1028,9 @@ impl Resource {
             disable_hit_fx: false,
 
             chart_target: None,
-            effect_input: None,
+            export_target: None,
             keep_target: None,
             no_effect,
-            has_noise_skin: false,
 
             note_buffer: RefCell::new(NoteBuffer::default()),
 
@@ -1048,7 +1044,6 @@ impl Resource {
             sim_touch_points: Vec::new(),
 
             model_stack: vec![Matrix::identity()],
-            line_debug_labels: Vec::new(),
             #[cfg(feature = "play")]
             shake_play_mode_deque: VecDeque::new(),
             #[cfg(feature = "play")]
@@ -1059,7 +1054,9 @@ impl Resource {
             played_hitsounds_count: hitsounds_map,
             #[cfg(feature = "play")]
             health,
-        })
+        };
+        crate::diag!("resource: ready");
+        Ok(res)
     }
 
     pub fn reset(&mut self) {
@@ -1159,6 +1156,10 @@ impl Resource {
     /// 谱面这一帧该画到哪张缓冲。拖影时是专用累积缓冲的当前面，
     /// 否则沿用 `chart_target`（多重采样）或相机自带的渲染目标。
     pub fn chart_onto(&self) -> Option<macroquad::texture::RenderTarget> {
+        // 导出模式：直接渲到导出 FBO，跳过多重采样/拖影那套。
+        if let Some(target) = self.export_target {
+            return Some(target);
+        }
         if let Some(target) = &self.keep_target {
             return Some(target.output());
         }
@@ -1187,10 +1188,8 @@ impl Resource {
         // 之前建过的也一并释放。
         if self.keep_frame() {
             self.chart_target = None;
-        } else if self.has_noise_skin || !self.no_effect || self.config.sample_count != 1 || self.config.low_resolution_mode {
+        } else if !self.no_effect || self.config.sample_count != 1 || self.config.low_resolution_mode {
             self.chart_target = Some(MSRenderTarget::new((vp.2 as u32, vp.3 as u32), self.config.sample_count));
-        } else {
-            self.chart_target = None;
         }
         fn viewport(aspect_ratio: f32, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
             let w = w as f32;

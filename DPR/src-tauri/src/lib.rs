@@ -63,12 +63,6 @@ pub use dps::console;
 
 static ASSET_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-/// 主窗口最近一次「非最大化」的尺寸（逻辑像素，宽、高）。
-///
-/// `Resized` 在拖动窗口时连续触发，这里只记在内存里，关窗时再写 `config/window.toml`，
-/// 免得每拖一下都写一次文件。`None` 表示这次启动还没收到过 `Resized`。
-static MAIN_WINDOW_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
-
 /// 找 `assets/` 目录：从 exe 目录开始逐级向上，取第一个存在 `assets/` 的那一层。
 ///
 /// assets 只有一份，放在仓库根（`<repo>/assets`，DPS 与 DPR 共用，见 README §2）：
@@ -279,63 +273,6 @@ fn set_taskbar_app_id() {
 #[cfg(not(target_os = "windows"))]
 fn set_taskbar_app_id() {}
 
-/// 把记忆的窗口尺寸限制在当前显示器内：换到更小的屏幕后，上次在大屏上拉大的
-/// 窗口不至于整块落在屏幕外。拿不到显示器信息时只做下限保护。
-fn clamp_window_size(window: &tauri::WebviewWindow, width: u32, height: u32) -> (u32, u32) {
-    let mut width = width.max(640);
-    let mut height = height.max(360);
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let scale = window.scale_factor().unwrap_or(1.);
-        let screen = monitor.size().to_logical::<f64>(scale);
-        width = width.min((screen.width.round() as u32).max(640));
-        height = height.min((screen.height.round() as u32).max(360));
-    }
-    (width, height)
-}
-
-/// `Resized` 连续触发时只更新内存；最大化 / 全屏的尺寸不代表「上次大小」，跳过。
-fn remember_main_window_size(window: &tauri::Window, size: tauri::PhysicalSize<u32>) {
-    if window.is_maximized().unwrap_or(false)
-        || window.is_fullscreen().unwrap_or(false)
-        || window.is_minimized().unwrap_or(false)
-    {
-        return;
-    }
-    let scale = window.scale_factor().unwrap_or(1.);
-    let logical = size.to_logical::<f64>(scale);
-    let width = logical.width.round() as u32;
-    let height = logical.height.round() as u32;
-    if width < 320 || height < 200 {
-        return;
-    }
-    if let Ok(mut slot) = MAIN_WINDOW_SIZE.lock() {
-        *slot = Some((width, height));
-    }
-}
-
-/// 关主窗口前把尺寸落盘。最大化时用最后一次非最大化的尺寸，而不是整屏尺寸。
-fn save_main_window_size(window: &tauri::Window) {
-    let maximized = window.is_maximized().unwrap_or(false);
-    let remembered = MAIN_WINDOW_SIZE.lock().ok().and_then(|it| *it);
-    let size = remembered.or_else(|| {
-        let size = window.inner_size().ok()?;
-        let scale = window.scale_factor().unwrap_or(1.);
-        let logical = size.to_logical::<f64>(scale);
-        Some((logical.width.round() as u32, logical.height.round() as u32))
-    });
-    let Some((width, height)) = size else {
-        return;
-    };
-    let state = common::WindowState {
-        width,
-        height,
-        maximized,
-    };
-    if let Err(err) = common::save_window_state(state) {
-        warn!("[窗口] 保存窗口大小失败：{}", common::error_chain(&err));
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<()> {
     common::init_console();
@@ -510,14 +447,7 @@ pub fn run() -> Result<()> {
                     if window.label() != EDITOR_WINDOW_LABEL
                         && window.label() != debugger::DEBUG_WINDOW_LABEL
                     {
-                        save_main_window_size(window);
                         exit_program(0);
-                    }
-                }
-                // 只记主窗口：编辑 / 调试窗口是固定尺寸的浮动工具窗。
-                WindowEvent::Resized(size) => {
-                    if window.label() == "main" {
-                        remember_main_window_size(window, *size);
                     }
                 }
                 _ => {}
@@ -582,18 +512,6 @@ pub fn run() -> Result<()> {
 
     let config = common::read_config()?;
     let is_gui = std::env::args().len() == 1;
-
-    // 主窗口尺寸：记忆上次的（`config/window.toml`），没有记录就用默认小窗口。
-    //
-    // 恢复动作留到 `RunEvent::Ready` 再做：`build()` 之后、事件循环开始之前对窗口调
-    // `set_size` / `maximize`，窗口仍然是 `tauri.conf.json` 里那个 1280×720 的初始状态，
-    // 两个调用都不会落到窗口上（实测：记下的 2560×1410 与最大化都恢复不出来，窗口还是
-    // 默认小窗）。Ready 之后事件循环已在跑，尺寸与最大化才真的生效。
-    let mut restore_window = if is_gui {
-        Some(common::read_window_state())
-    } else {
-        None
-    };
 
     // 上次的队列等配置目录登记好之后再读回：`TaskQueue::new()` 比这里早，那时还没有
     // `CONFIG_DIR`，读不到 tasks.json。只有 GUI 进程管这个队列 —— CLI 的渲染 / 预览进程
@@ -735,31 +653,7 @@ pub fn run() -> Result<()> {
         hide_cmd();
     }
 
-    app.run(move |app_handle, event| {
-        // 上一次退出时的窗口状态：等事件循环真正跑起来（`RunEvent::Ready`）之后再恢复，
-        // 这时窗口已经创建并显示，`set_size` / `maximize` 才会落到窗口上。
-        if restore_window.is_none() || !matches!(event, tauri::RunEvent::Ready) {
-            return;
-        }
-        let Some(state) = restore_window.take() else {
-            return;
-        };
-        let Some(window) = app_handle.get_webview_window("main") else {
-            return;
-        };
-        let (width, height) = clamp_window_size(&window, state.width, state.height);
-        if let Ok(mut slot) = MAIN_WINDOW_SIZE.lock() {
-            *slot = Some((width, height));
-        }
-        if let Err(err) = window.set_size(tauri::LogicalSize::new(width as f64, height as f64)) {
-            warn!("[窗口] 恢复窗口大小失败：{}", err);
-        }
-        if state.maximized {
-            if let Err(err) = window.maximize() {
-                warn!("[窗口] 恢复最大化状态失败：{}", err);
-            }
-        }
-    });
+    app.run(|_, _| {});
 
     Ok(())
 }
@@ -794,75 +688,6 @@ const PEZ_ICON_CLSID: &str = "{8b2f0c4e-5a6d-4b7e-9c31-2f7d5a8e6b40}";
 
 /// 曲绘图标处理器的 DLL 文件名，随安装包放在 exe 旁边。
 const PEZ_ICON_DLL: &str = "pez_icon.dll";
-
-/// 曲绘图标处理器副本在用户目录里的存放处（`%LOCALAPPDATA%\DPRecorder`）。
-fn pez_icon_cache_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        return Some(PathBuf::from(dir).join("DPRecorder"));
-    }
-    std::env::var_os("USERPROFILE")
-        .map(|home| PathBuf::from(home).join("AppData").join("Local").join("DPRecorder"))
-}
-
-/// FNV-1a 64 位：只用来给 DLL 副本起一个跟内容绑定的名字。
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// 把 exe 旁边的 `pez_icon.dll` 部署到用户目录，返回**该注册的那一份**路径。
-///
-/// 不能直接注册 exe 旁边那份：开发时 exe 在 `target\debug` 里，资源管理器一旦把那里
-/// 的 DLL 映射进自己的进程，下一次 `cargo build` 复制资源就会报
-/// `另一个程序正在使用此文件。 (os error 32)`，只能杀掉资源管理器才能继续构建。
-/// 注册用户目录里的副本之后，构建产物那份只被读、不会被映射。
-///
-/// 副本名带内容指纹（长度 + FNV-1a 哈希），升级后是**换一个新文件名**而不是覆盖旧文件：
-/// 旧副本可能正被资源管理器映射着，覆盖必然失败。认不出来的旧副本删得掉就顺手删。
-///
-/// 取不到用户目录（或读写失败）时退回 exe 旁边那份，功能优先，构建被占用的问题也就
-/// 只在这种极端情况下才会回来。
-fn pez_icon_registered_dll() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let source = exe.parent()?.join(PEZ_ICON_DLL);
-    let bytes = std::fs::read(&source).ok()?;
-    let Some(dir) = pez_icon_cache_dir() else {
-        return Some(source);
-    };
-    let name = format!("pez_icon_{}_{:08x}.dll", bytes.len(), fnv1a(&bytes) as u32);
-    let target = dir.join(name);
-    if !target.is_file() {
-        if std::fs::create_dir_all(&dir).is_err() {
-            return Some(source);
-        }
-        // 先写临时文件再改名：目标名还不存在，改名不会撞上「文件已被映射」。
-        let temp = dir.join("pez_icon.tmp");
-        if std::fs::write(&temp, &bytes).is_err() || std::fs::rename(&temp, &target).is_err() {
-            let _ = std::fs::remove_file(&temp);
-            if !target.is_file() {
-                return Some(source);
-            }
-        }
-    }
-    // 清掉旧版本留下的副本；正被资源管理器映射着的那份删不掉，忽略即可。
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path == target {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("pez_icon_") && name.ends_with(".dll") {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    Some(target)
-}
 
 /// 用 `reg.exe` 写一个字符串值；`name` 为空串表示写键的默认值（`/ve`）。
 ///
@@ -1000,12 +825,17 @@ fn write_pez_icon_handlers(dll: &Path, progs: &[String]) -> Result<()> {
 /// 安装包只创建 ProgID 与文件类型，不写 CLSID 和 IconHandler；装完第一次启动补上，
 /// 用户不用再去设置页点「关联到本程序」。已经是对的就不重复写注册表，失败只记日志。
 fn ensure_pez_icon_handlers() {
-    let progs = pez_icon_progs();
-    let Some(dll) = pez_icon_registered_dll() else {
-        // DLL 不在（比如从源码目录直接跑）：把旧注册清掉，让资源管理器退回静态图标。
-        let _ = write_pez_icon_handlers(Path::new(""), &progs);
+    let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let dll = dir.join(PEZ_ICON_DLL);
+    if !dll.is_file() {
+        return;
+    }
+    let progs = pez_icon_progs();
     let dll_text = dll.to_string_lossy().into_owned();
     let server_ok = reg_query_value(
         &format!(r"HKCU\Software\Classes\CLSID\{PEZ_ICON_CLSID}\InprocServer32"),
@@ -1097,10 +927,10 @@ fn set_pez_default() -> Result<String, InvokeError> {
         // 曲绘图标：把 pez-icon crate 编出的 DLL 注册成 ProgID 的 `shellex\IconHandler`，
         // 资源管理器画 `.pez` 图标时会先让这个进程内组件按文件里的曲绘取图。
         // 除了自己的 ProgID，实际生效且指向本程序的那一个也挂一份；DLL 不存在时清掉旧值。
-        // 注册的是用户目录里的副本，exe 旁边那份只当素材（见 `pez_icon_registered_dll`）。
-        let icon_dll = pez_icon_registered_dll().unwrap_or_else(|| {
-            std::path::Path::new(&exe).with_file_name(PEZ_ICON_DLL)
-        });
+        let exe_dir = std::path::Path::new(&exe)
+            .parent()
+            .context("取程序目录失败")?;
+        let icon_dll = exe_dir.join(PEZ_ICON_DLL);
         write_pez_icon_handlers(&icon_dll, &pez_icon_progs())?;
 
         let blocked = reg_has_value(
@@ -1885,13 +1715,12 @@ async fn move_task(queue: State<'_, TaskQueue>, id: u32, index: usize) -> Result
 /// `appendant/` 里的皮肤不进资源包下拉框 —— 那是一组程序自己按场合挑的包（official 当默认、
 /// retri 给「报应SP」、spas 给「痉挛SP」、qzk 给「QZKAGO」、rr 给「Rr」、cp 给「Clock Paradox」、
 /// message 给「MessageSP」），不是给用户选的。
-const APPENDANT_PACKS: [(&str, &str, &[&str]); 11] = [
+const APPENDANT_PACKS: [(&str, &str, &[&str]); 10] = [
     (appendant::OFFICIAL, "appendant.official.zip", appendant::SKIN_FILES),
     (appendant::OLD, "appendant.old.zip", appendant::SKIN_FILES),
     (appendant::RETRI, "appendant.retri.zip", appendant::SKIN_FILES),
     (appendant::LAVA, "appendant.lava.zip", appendant::LAVA_FILES),
     (appendant::WATER, "appendant.water.zip", appendant::WATER_FILES),
-    (appendant::LAVAFALL, "appendant.lavafall.zip", appendant::LAVAFALL_FILES),
     (appendant::SPAS, "appendant.spas.zip", appendant::SPAS_FILES),
     (appendant::QZK, "appendant.qzk.zip", appendant::QZK_FILES),
     (appendant::RR, "appendant.rr.zip", appendant::SKIN_FILES),

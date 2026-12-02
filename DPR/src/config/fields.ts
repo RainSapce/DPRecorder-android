@@ -213,7 +213,6 @@ const RENDER_ITEM = {
 const CHART = {
   renderBgDim: { widget: 'checkbox' },
   chartRatio: { widget: 'number', uiValue: 'number' },
-  effectChartInput: { widget: 'checkbox' },
   noteScale: { widget: 'number', uiValue: 'number' },
   speed: { widget: 'combobox' },
   fade: { widget: 'number' },
@@ -643,12 +642,6 @@ const BLOCK_AREA = {
   blockAreaNoiseSmoothness: { widget: 'number' },
   blockAreaEdgeNoise: { widget: 'number' },
   blockAreaAlpha: { widget: 'number' },
-  blockAreaDrawOnTop: { widget: 'checkbox' },
-  blockAreaIgnoreSkin: { widget: 'checkbox' },
-  blockAreaReveal: { widget: 'checkbox' },
-  blockAreaRevealCutouts: { widget: 'checkbox' },
-  blockAreaRevealOutline: { widget: 'checkbox' },
-  blockAreaRevealAlpha: { widget: 'number' },
   blockAreaColor: { widget: 'color' },
   simplifiedBlockAreaTextColor: { widget: 'color' },
   simplifiedBlockAreaTextPaleColor: { widget: 'color' },
@@ -674,23 +667,6 @@ const WATER_SCREEN = {
   waterSfxMax: { widget: 'number' },
 } satisfies Partial<FieldTable>;
 
-/* ============================ 谱面进岩浆 ========================== */
-const LAVA_FALL = {
-  lavaFall: { widget: 'checkbox' },
-  lavaOpacity: { widget: 'number' },
-  lavaFlowSpeed: { widget: 'number' },
-  lavaBlobSize: { widget: 'number' },
-  lavaLength: { widget: 'number' },
-  lavaHp: { widget: 'number' },
-  lavaBurnDelay: { widget: 'number' },
-  lavaDamage: { widget: 'number' },
-  lavaDamageInterval: { widget: 'number' },
-  lavaDeathTime: { widget: 'number' },
-  lavaDeathParticles: { widget: 'number' },
-  lavaSfxVolume: { widget: 'number' },
-  lavaSfxMax: { widget: 'number' },
-} satisfies Partial<FieldTable>;
-
 /* ========================== 性能与兼容 ============================ */
 const PERFORMANCE = {
   preserveFramebuffer: { widget: 'checkbox' },
@@ -698,7 +674,6 @@ const PERFORMANCE = {
   aggressiveNote: { widget: 'checkbox' },
   aggressiveParticle: { widget: 'checkbox' },
   renderLineExtra: { widget: 'checkbox' },
-  hideNotesOnNegativeLineAlpha: { widget: 'checkbox' },
   renderExtra: { widget: 'checkbox' },
   roman: { widget: 'checkbox' },
   chinese: { widget: 'checkbox' },
@@ -726,7 +701,6 @@ const SECTIONS = {
   judge: JUDGE,
   'block-area': BLOCK_AREA,
   'water-screen': WATER_SCREEN,
-  'lava-fall': LAVA_FALL,
   performance: PERFORMANCE,
 } satisfies Record<Exclude<SectionId, 'preset'>, Partial<FieldTable>>;
 
@@ -765,7 +739,6 @@ export const SECTION_FIELD_KEYS: Record<SectionId, string[]> = {
   judge: Object.keys(JUDGE),
   'block-area': Object.keys(BLOCK_AREA),
   'water-screen': Object.keys(WATER_SCREEN),
-  'lava-fall': Object.keys(LAVA_FALL),
   performance: Object.keys(PERFORMANCE),
 };
 

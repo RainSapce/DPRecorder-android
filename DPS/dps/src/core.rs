@@ -12,7 +12,7 @@ pub type Matrix = nalgebra::Matrix3<f32>;
 mod anim;
 pub use anim::{Anim, AnimFloat, AnimFloatF64, AnimVector, Keyframe};
 
-pub(crate) mod block_area;
+mod block_area;
 pub use block_area::simple as simple_block_area;
 pub use block_area::{
     assign_layers as assign_next_layers, block_touch_blocked, collect_zones, ease as block_area_ease, group_block_areas, is_native_block_area,
@@ -70,21 +70,60 @@ pub use tween::{
     TweenFunction, TweenId, TweenMajor, TweenMinor, Tweenable, TWEEN_FUNCTIONS,
 };
 
+mod audio;
+pub use audio::demux_audio;
+
+/// 诊断日志出口。
+///
+/// 引擎核心自己不知道该往哪打日志：桌面上是 stderr，安卓上 stderr 是 `/dev/null`，
+/// 必须走 `__android_log_write`。所以这里只留一个函数指针，由宿主（`dps-android`）在
+/// 启动时把它接到 logcat 上。没接就是 no-op，桌面构建不受影响。
+pub mod diag {
+    use std::sync::OnceLock;
+
+    static HOOK: OnceLock<fn(&str)> = OnceLock::new();
+
+    pub fn set_hook(f: fn(&str)) {
+        let _ = HOOK.set(f);
+    }
+
+    pub fn log(msg: &str) {
+        if let Some(f) = HOOK.get() {
+            f(msg);
+        }
+    }
+}
+
+/// 往 [`diag`] 通道写一行。用法同 `format!`。
+#[macro_export]
+macro_rules! diag {
+    ($($arg:tt)*) => {
+        $crate::core::diag::log(&format!($($arg)*))
+    };
+}
+
 #[cfg(feature = "video")]
 mod video;
+#[cfg(all(feature = "video", target_os = "android"))]
+mod video_android;
+#[cfg(all(feature = "video", target_os = "android"))]
+pub use video_android::cache_class as cache_video_class;
 pub mod water;
-pub mod lava;
 #[cfg(feature = "video")]
-pub use prpr_avc::demux_audio;
-#[cfg(feature = "video")]
-pub use video::{Video, VideoAttach};
+pub use video::{Video, VideoAttach, VideoSource};
 
 pub fn init_assets() {
-    if let Ok(mut exe) = std::env::current_exe() {
-        while exe.pop() {
-            if exe.join("assets").exists() {
-                std::env::set_current_dir(exe).unwrap();
-                break;
+    // Android/iOS 上没有「程序目录」：资源打进 APK 的 assets/，由 miniquad 的
+    // AAssetManager 读取（见 `prpr-miniquad/src/native/android.rs::load_asset`），
+    // `current_exe()` 在这里指向 /system/bin 之类的只读路径，走它只会把进程工作目录改坏。
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Ok(mut exe) = std::env::current_exe() {
+            while exe.pop() {
+                if exe.join("assets").exists() {
+                    std::env::set_current_dir(exe).unwrap();
+                    break;
+                }
             }
         }
     }

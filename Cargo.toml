@@ -9,6 +9,7 @@ resolver = "2"
 members = [
 	"DPS/dps",
 	"DPS/dps-ui",
+	"DPS/dps-android",
 	"DPS/dps-main",
 	"DPS/prpr-avc",
 	"DPS/prpr-pbc",

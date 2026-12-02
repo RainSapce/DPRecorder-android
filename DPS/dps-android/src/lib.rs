@@ -1,0 +1,398 @@
+//! DPS 引擎的 Android JNI 入口。
+//!
+//! 这里有两组符号：
+//!
+//! - `Java_quad_1native_QuadNative_*` —— miniquad 渲染后端自己的约定（类名 / 包名写死），
+//!   提供窗口、触摸、生命周期、资源目录。**一个都不能少**，否则 Java 侧 `native` 声明
+//!   会在调用时抛 `UnsatisfiedLinkError`。
+//! - `Java_com_daogemm_dpr_engine_NativeEngine_*` —— 本移植新增的引擎控制面，
+//!   Compose 界面通过它装载谱面、暂停、跳转、调音量。
+//!
+//! 两者共用同一条渲染线程：控制面只往命令队列里塞指令，真正的动作在 `engine::run()`
+//! 那一侧执行，避免和 GL 上下文抢状态。
+
+mod engine;
+mod export;
+
+use std::ffi::{c_void, CStr, CString};
+
+use dps::config::Config;
+use ndk_sys::{jboolean, jclass, jfloat, jint, jlong, jobject, jstring, JNIEnv};
+use tracing::{error, info};
+
+// ─────────────────────────── miniquad 后端 ───────────────────────────
+
+#[no_mangle]
+pub extern "C" fn quad_main() {
+    macroquad::Window::from_config(dps::build_conf(), async {
+        if let Err(err) = engine::run().await {
+            // `tracing` 在安卓上没有任何输出端，这里必须显式写 logcat，否则启动失败是静默的。
+            log_error(&format!("engine 退出: {err:?}"));
+            error!("engine 退出: {err:?}");
+        }
+    });
+}
+
+/// 安卓上没有可写的「程序目录」：`appendant/`、`data/`、`respack/` 全挂在 Java 传进来的
+/// 应用私有目录下，这里把根目录同步给引擎。
+#[no_mangle]
+pub unsafe extern "C" fn Java_quad_1native_QuadNative_setDataPath(_: *mut c_void, _: *const c_void, path: jstring) {
+    let path = string_from_java(path);
+    let _ = std::fs::create_dir_all(&path);
+    dps::core::appendant::set_data_root(&path);
+    info!("data root: {path}");
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_quad_1native_QuadNative_setTempDir(_: *mut c_void, _: *const c_void, path: jstring) {
+    let path = string_from_java(path);
+    std::env::set_var("TMPDIR", path);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_quad_1native_QuadNative_setDpi(_: *mut c_void, _: *const c_void, dpi: jint) {
+    dps::core::DPI_VALUE.store(dpi as _, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_quad_1native_QuadNative_updateGyroScope(
+    _: JNIEnv,
+    _: jclass,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+    timestamp: jlong,
+) {
+    let data = dps::gyro::GyroData {
+        angular_velocity: nalgebra::Vector3::new(x, y, z),
+        timestamp: std::time::Duration::from_nanos(timestamp as u64),
+    };
+    dps::gyro::GYRO.lock().unwrap().update_gyroscope(data);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_quad_1native_QuadNative_updateGravity(_: JNIEnv, _: jclass, roll: jfloat, pitch: jfloat, yaw: jfloat) {
+    dps::gyro::GYRO.lock().unwrap().update_gravity(nalgebra::Vector3::new(roll, pitch, yaw));
+}
+
+// ---- DPS 生命周期 ----
+//
+// 桌面端这几个符号由 dps-ui 提供，用来让**界面**在切前后台时暂停/恢复。
+// 现在的界面归 Compose 管，引擎只需要跟着停/开判定，所以直接转成暂停指令。
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_libActivityOnPause(_: *mut c_void, _: *const c_void) {
+    engine::post(engine::Cmd::Pause);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_libActivityOnResume(_: *mut c_void, _: *const c_void) {
+    engine::post(engine::Cmd::Resume);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_libActivityOnWindowFocusChanged(_: *mut c_void, _: *const c_void, _has_focus: jboolean) {}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_libActivityOnDestroy(_: *mut c_void, _: *const c_void) {}
+
+// ---- DPS 文件导入 / 文本输入 ----
+//
+// 桌面端这两组是「引擎弹文件选择框 / 输入框，Java 把结果回填」。界面搬到 Compose 之后，
+// 选谱面、填设置都在 Kotlin 里完成，引擎不再发起这类请求；符号保留成空实现，
+// 免得 Java 侧那批 `native` 声明在调用时抛 UnsatisfiedLinkError。
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_setChosenFile(_: *mut c_void, _: *const c_void, _: jstring) {}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_markImport(_: *mut c_void, _: *const c_void) {}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_markImportRespack(_: *mut c_void, _: *const c_void) {}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_setInputText(_: *mut c_void, _: *const c_void, _: jstring) {}
+
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_antiAddictionCallback(_: *mut c_void, _: *const c_void, _: jint) {}
+
+// ─────────────────────────── 诊断 ───────────────────────────
+
+/// 安卓进程的 stderr 是 /dev/null，Rust 默认的 panic 输出**看不到**。更要命的是
+/// panic 一旦越过 `extern "C"` 边界就会 abort（`panic_cannot_unwind`），栈里只剩一句
+/// SIGABRT，根本不知道为什么挂。
+///
+/// 所以界面层在 `System.loadLibrary` 之后、任何其他 native 调用之前先调这里，把默认的
+/// panic 打印改道到 logcat（tag `DPS`）。
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_installPanicHook(_: JNIEnv, _: jclass) {
+    std::panic::set_hook(Box::new(|info| {
+        // `{info}` 只给 Debug 形态（payload 是 `Any { .. }`，看不到话）；真正有用的
+        // 是人话消息，得自己从 payload 里 downcast 出来。
+        let payload = info.payload();
+        let text = payload
+            .downcast_ref::<&str>()
+            .map(|it| (*it).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "<非字符串 panic>".to_owned());
+        let at = info
+            .location()
+            .map(|it| format!("{}:{}:{}", it.file(), it.line(), it.column()))
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        log_error(&format!("RUST PANIC at {at}: {text}"));
+        // 顺带把 panic 时的返回地址打出来，配合 `llvm-addr2line` 能定位到具体行。
+        if std::env::var("DPS_BACKTRACE").is_ok() {
+            let bt = std::backtrace::Backtrace::force_capture();
+            log_error(&format!("{bt}"));
+        }
+    }));
+    log_error("panic hook installed");
+    // 引擎核心（`dps` crate）自己不做 IO，诊断日志统一从这里转进 logcat。
+    dps::core::diag::set_hook(log_error);
+}
+
+/// 直接写 logcat。liblog 已经在 NEEDED 里，不用额外依赖。
+pub(crate) fn log_error(text: &str) {
+    const ANDROID_LOG_ERROR: i32 = 6;
+    extern "C" {
+        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    let Ok(tag) = CString::new("DPS") else { return };
+    // logcat 单条上限 4KB，超了会被截断；这里按行切，保证前面的信息不丢。
+    for line in text.lines() {
+        let Ok(line) = CString::new(line) else { continue };
+        unsafe {
+            __android_log_write(ANDROID_LOG_ERROR, tag.as_ptr(), line.as_ptr());
+        }
+    }
+}
+
+// ─────────────────────────── 引擎控制面 ───────────────────────────
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_loadChart(
+    env: JNIEnv,
+    _: jclass,
+    path: jstring,
+    mode: jint,
+    config_json: jstring,
+    start: jfloat,
+    end: jfloat,
+) {
+    let path = jstring_owned(env, path);
+    let config = if config_json.is_null() {
+        None
+    } else {
+        let text = jstring_owned(env, config_json);
+        // 解析失败**不能**静默回落：整份 config 一旦丢掉，速度、音量、偏移、自动演示
+        // 会全部回到默认值，而界面上开关还是亮着的 —— 看起来就是「设置没用」。
+        match serde_json::from_str::<Config>(&text) {
+            Ok(config) => Some(config),
+            Err(err) => {
+                log_error(&format!("config JSON 解析失败（改用默认值）: {err} 原文: {text}"));
+                None
+            }
+        }
+    };
+    let range = if start.is_nan() {
+        None
+    } else {
+        let end = if (end as f64).is_nan() { None } else { Some(end as f64) };
+        Some((start as f64, end))
+    };
+    engine::post(engine::Cmd::Load {
+        path,
+        mode: mode as i32,
+        config,
+        range,
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_unload(_: JNIEnv, _: jclass) {
+    engine::post(engine::Cmd::Unload);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_seek(_: JNIEnv, _: jclass, t: jfloat) {
+    engine::post(engine::Cmd::Seek(t as f64));
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_pause(_: JNIEnv, _: jclass) {
+    engine::post(engine::Cmd::Pause);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_resume(_: JNIEnv, _: jclass) {
+    engine::post(engine::Cmd::Resume);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_restart(_: JNIEnv, _: jclass) {
+    engine::post(engine::Cmd::Restart);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_setVolume(_: JNIEnv, _: jclass, music: jfloat, sfx: jfloat) {
+    engine::post(engine::Cmd::SetVolume(music, sfx));
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_currentTime(_: JNIEnv, _: jclass) -> jfloat {
+    engine::current_time() as jfloat
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_isRunning(_: JNIEnv, _: jclass) -> jboolean {
+    engine::is_running() as jboolean
+}
+
+/// 开始离线视频导出。`duration` 是谱面总时长（秒），用来算总帧数。
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_startExport(
+    _: JNIEnv,
+    _: jclass,
+    width: jint,
+    height: jint,
+    fps: jfloat,
+    duration: jfloat,
+) {
+    engine::post(engine::Cmd::Export {
+        width: width as u32,
+        height: height as u32,
+        fps: fps as f64,
+        duration: duration as f64,
+    });
+}
+
+/// 中止正在进行的导出。
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_cancelExport(_: JNIEnv, _: jclass) {
+    engine::post(engine::Cmd::CancelExport);
+}
+
+/// 把 `com.daogemm.dpr.engine.VideoDecoder` 的类引用交给 native。
+///
+/// 原生线程里 `FindClass` 用的是 bootstrap classloader，找不到应用自己的类，
+/// 所以必须由 Kotlin 在启动时把 `VideoDecoder::class.java` 递过来，这里转成全局引用。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_cacheVideoClass(_: JNIEnv, _: jclass, clazz: jclass) {
+    if clazz.is_null() {
+        return;
+    }
+    let env = miniquad::native::attach_jni_env();
+    let global = ((**env).NewGlobalRef.unwrap())(env, clazz as jobject);
+    dps::core::cache_video_class(global as jclass);
+    log_error("video class cached");
+}
+
+/// 读一份谱面的元信息，返回 JSON（`ChartInfo` 的 camelCase 序列化）。
+///
+/// 界面层要列谱面时就调它：解析 `info.yml` / `info.json` 的规则与游戏内完全同一份，
+/// 不用在 Kotlin 里再写一遍 YAML 解析。失败时返回 `{"error":"..."}`，不抛异常。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_probeChart(_: JNIEnv, _: jclass, path: jstring) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async move {
+            let mut fs = dps::fs::fs_from_file(std::path::Path::new(&path))?;
+            let info = dps::fs::load_info(fs.as_mut()).await?;
+            Ok(serde_json::to_string(&info)?)
+        })
+    })()
+    .unwrap_or_else(|err| format!(r#"{{"error":{}}}"#, json_str(&format!("{err:?}"))));
+    to_jstring(&json)
+}
+
+// ─────────────────────────── 状态回报 ───────────────────────────
+
+/// 把引擎状态转发到 Java 的 `onEngineMessage(String)`。
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_startReporting(_: JNIEnv, _: jclass) {
+    engine::set_reporter(deliver);
+}
+
+/// 真正把 JSON 送到 Java 的那一跳。走 `ndk_context` 里的 Activity，方法名固定为
+/// `onEngineMessage`，界面层按 `type` 字段分发。
+fn deliver(json: &str) {
+    unsafe {
+        let env = miniquad::native::attach_jni_env();
+        if env.is_null() {
+            return;
+        }
+        let ctx = ndk_context::android_context().context();
+        if ctx.is_null() {
+            return;
+        }
+        let class = ((**env).GetObjectClass.unwrap())(env, ctx as jobject);
+        if class.is_null() {
+            return;
+        }
+        let mid = ((**env).GetMethodID.unwrap())(
+            env,
+            class,
+            b"onEngineMessage\0".as_ptr() as _,
+            b"(Ljava/lang/String;)V\0".as_ptr() as _,
+        );
+        if mid.is_null() {
+            return;
+        }
+        let Ok(cstr) = CString::new(json) else { return };
+        let s = ((**env).NewStringUTF.unwrap())(env, cstr.as_ptr());
+        ((**env).CallVoidMethod.unwrap())(env, ctx as jobject, mid, s);
+        ((**env).DeleteLocalRef.unwrap())(env, s);
+        ((**env).DeleteLocalRef.unwrap())(env, class);
+    }
+}
+
+unsafe fn string_from_java(s: jstring) -> String {
+    if s.is_null() {
+        return String::new();
+    }
+    let env = miniquad::native::attach_jni_env();
+    let get = (**env).GetStringUTFChars.unwrap();
+    let release = (**env).ReleaseStringUTFChars.unwrap();
+    let ptr = get(env, s, std::ptr::null_mut());
+    if ptr.is_null() {
+        return String::new();
+    }
+    let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+    release(env, s, ptr);
+    out
+}
+
+/// `JNIEnv` 传进来时是可变的，但 `attach_jni_env` 自己会拿一份稳定的环境，
+/// 这里只是为了满足 `*mut` 的调用约定。
+unsafe fn jstring_owned(_env: JNIEnv, s: jstring) -> String {
+    string_from_java(s)
+}
+
+/// 反向：把 Rust 字符串交给 Java。调用方自己负责在合适的地方用（本地引用会在
+/// 回到 Java 后由 ART 回收）。
+unsafe fn to_jstring(s: &str) -> jstring {
+    let env = miniquad::native::attach_jni_env();
+    let c = CString::new(s).unwrap_or_default();
+    ((**env).NewStringUTF.unwrap())(env, c.as_ptr())
+}
+
+/// 最小 JSON 字符串转义，与 `engine` 里那份同义（这里不能复用，模块是私有的）。
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

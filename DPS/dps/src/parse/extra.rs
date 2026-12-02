@@ -220,7 +220,7 @@ async fn parse_effect(r: &mut BpmList, rpe: ExtEffect, fs: &mut dyn FileSystem) 
         })
         .collect::<Result<_>>()?;
     let string;
-    let mut effect = Effect::new(
+    Effect::new(
         range,
         if let Some(path) = rpe.shader.strip_prefix('/') {
             if let Ok(file) = fs.load_file(path).await {
@@ -236,9 +236,7 @@ async fn parse_effect(r: &mut BpmList, rpe: ExtEffect, fs: &mut dyn FileSystem) 
         },
         vars,
         rpe.global,
-    )?;
-    effect.chart_only = true;
-    Ok(effect)
+    )
 }
 
 pub async fn parse_extra(source: &str, fs: &mut dyn FileSystem) -> Result<ChartExtra> {

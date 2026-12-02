@@ -1,0 +1,32 @@
+[package]
+name = "dps-android"
+version.workspace = true
+edition = "2021"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "DPS 引擎的 Android 宿主：只挂 GameScene（判定 + 渲染），界面由 Kotlin/Compose 负责"
+
+[lib]
+name = "dps_engine"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# 活动页调试开关，与 dps-ui 同名，方便共用构建参数。
+aa = []
+
+[dependencies]
+anyhow = "1.0"
+dps = { path = "../dps" }
+macroquad = { git = "https://github.com/2278535805/prpr-macroquad", default-features = false }
+miniquad = { git = "https://github.com/2278535805/prpr-miniquad" }
+ndk-sys = "0.2"
+ndk-context = "0.1"
+libc = "0.2"
+# 陀螺仪数据结构用 `Vector3<f32>`，与 dps 侧同一个 crate 版本（工作区统一解析）。
+nalgebra = "*"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1.37"
+tokio = { version = "1.23", features = ["rt-multi-thread"] }

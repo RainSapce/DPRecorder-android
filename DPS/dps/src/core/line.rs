@@ -232,17 +232,6 @@ impl JudgeLine {
                 crate::core::water::update(note, res, &tr, &mut ctrl_obj, line_height);
             }
         }
-        // 「谱面进岩浆」：同样的理由每帧补一遍 —— 普通按键第一次 `note.update` 之后就离开
-        // `update_order` 了，不补的话只有长条会被烧。`lava.last == res.time` 表示这一帧上面
-        // 那圈已经更新过它。
-        if res.config.lava_fall {
-            for note in self.notes.iter_mut() {
-                if note.lava.last == res.time {
-                    continue;
-                }
-                crate::core::lava::update(note, res, &tr, &mut ctrl_obj, line_height);
-            }
-        }
         drop(ctrl_obj);
         match &mut self.kind {
             JudgeLineKind::Text(anim) => {
@@ -275,17 +264,16 @@ impl JudgeLine {
         };
         let not_judge = |index: usize| {
             let note = &self.notes[index];
-            // 「屏幕进水」/「谱面进岩浆」：死亡动画播放期间（`death > 0`）不能被当成「可以跳过」
+            // 「屏幕进水」：溺水死亡动画播放期间（`water_death > 0`）不能被当成「可以跳过」
             // 而移出渲染列表 —— 否则普通按键（Click / Drag / Flick）的常红 + 倾斜 + 淡出
             // 只会闪一帧就没了（这个游标一推进，`Line::render` 的循环就再也扫不到它）。
-            let (death, death_total) = note.danger_death();
-            if death > 0. {
+            if note.water.death > 0. {
                 return false;
             }
-            if death_total > 0. {
-                // 「屏幕进水」/「谱面进岩浆」：死亡的动画已经播完 ⇒ 直接移出渲染列表。否则长条要
-                // 一直画到自己的 `end_time`（原版「判定后长条淡化」那条路），屏幕上会留一根发白的
-                // 半透明长条（去掉长条死亡后的淡色效果）。`Note::dead()` 同一帧也会把它从
+            if note.water.death_total > 0. {
+                // 「屏幕进水」：溺水死亡的动画已经播完 ⇒ 直接移出渲染列表。否则长条要一直画到
+                // 自己的 `end_time`（原版「判定后长条淡化」那条路），屏幕上会留一根发白的半透明
+                // 长条（去掉长条死亡后的淡色效果）。`Note::dead()` 同一帧也会把它从
                 // `update_order` 里拿掉。
                 return true;
             }
@@ -572,17 +560,20 @@ impl JudgeLine {
             }
             let mut line_set_debug_alpha = false;
             if alpha < 0.0 {
-                // 转换器可能把全透明写成微小负数。RPE 的 -1 归一化后约为 -0.00392，
-                // 应触发整条线的音符隐藏；PEC 仍按负透明度的整数部分解释扩展指令。
+                // `w == 0` 就是 `-1 < alpha < 0`：谱面转换器把「这条判定线全透明」写成
+                // `-1.7881394e-08` 这类浮点误差值时落在这里。官方语义只是**线自己不可见**，
+                // 线上的音符照常显示；所以这种情况不能按下面的 PE 负 alpha 扩展整条跳过
+                //（参考实现 Phira 在这里直接 `return`，会把整条线的音符一起吞掉，
+                //  `心の記憶` 的 HD 谱面就是这么被吞光的）。
                 let w = (-alpha).floor() as u32;
-                if !settings.pe_alpha_extension {
-                    if res.config.hide_notes_on_negative_line_alpha && alpha < -1e-6 {
-                        if res.config.chart_debug_note <= 0. {
+                if w != 0 {
+                    if !settings.pe_alpha_extension {
+                        if res.config.chart_debug_note > 0. {
+                            line_set_debug_alpha = true;
+                        } else {
                             return;
                         }
-                        line_set_debug_alpha = true;
                     }
-                } else if w != 0 {
                     match w {
                         1 => {
                             if res.config.chart_debug_note > 0. {
@@ -636,7 +627,7 @@ impl JudgeLine {
                             NoteKind::Hold { end_time, .. } => res.time <= end_time,
                             _ => false,
                         };
-                        if matches!(note.judge, JudgeStatus::Judged) && !hold_running && note.danger_death().0 <= 0. {
+                        if matches!(note.judge, JudgeStatus::Judged) && !hold_running && note.water.death <= 0. {
                             note.render_force_linger(res, &mut config);
                             continue;
                         }
@@ -687,7 +678,7 @@ impl JudgeLine {
                                 NoteKind::Hold { end_time, .. } => res.time <= end_time,
                                 _ => false,
                             };
-                            if matches!(note.judge, JudgeStatus::Judged) && !hold_running && note.danger_death().0 <= 0. {
+                            if matches!(note.judge, JudgeStatus::Judged) && !hold_running && note.water.death <= 0. {
                                 note.render_force_linger(res, &mut config);
                                 continue;
                             }
@@ -845,14 +836,12 @@ impl JudgeLine {
                         } else {
                             Color::new(1., 1., 1., parse_alpha(alpha, res.alpha, 0.15, res.config.chart_debug_line > 0.))
                         };
-                        if !debug_text.is_empty() {
-                            res.line_debug_labels.push(super::resource::LineDebugLabel {
-                                text: debug_text,
-                                model: *res.model_stack.last().unwrap(),
-                                size: res.config.chart_debug_line,
-                                color,
-                            });
-                        }
+                        ui.text(debug_text)
+                        .pos(0., -res.config.chart_debug_line * 0.1)
+                        .anchor(0.5, 1.)
+                        .size(res.config.chart_debug_line)
+                        .color(color)
+                        .draw();
                     });
                 });
             }

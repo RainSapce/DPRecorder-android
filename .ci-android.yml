@@ -1,0 +1,1069 @@
+# DPRecorder → Android。手工维护：本文件由 tools/gen_ci_workflow.py 生成后贴到仓库，
+# 生成器读的是本地 android/ 工程（那里有注释更完整的版本）。
+#
+# 只做一件事：在干净的 Ubuntu runner 上，从 tag v1.2.8 出发
+#   1) 应用 patches/android-port.patch（Rust 侧 5 处安卓适配）
+#   2) 铺开 android/ Gradle 宿主工程
+#   3) cargo ndk 编出 libdps_ui.so → gradle assembleDebug
+#   4) 上传 APK
+name: android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/android.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    # 冷缓存下单核编 FFmpeg 链接的 dps-ui 大概 30-45 分钟，给足余量。
+    timeout-minutes: 120
+    steps:
+      # 不用 actions/checkout：fork 默认只复制了默认分支，没有 tag，
+      # `ref: v1.2.8` 拉不到。直接从上游浅克隆那一个 tag 最省事，
+      # 也保证编的就是我们本地验证过的那棵树。
+      - name: 取上游 v1.2.8
+        run: |
+          git clone --depth 1 --branch v1.2.8 https://github.com/DaogeMM/DPRecorder.git src
+          git -C src log --oneline -1
+      - name: 铺开 android 宿主工程与 Rust 补丁
+        run: |
+          mkdir -p src/android
+          cat > src/android/build-native.sh <<'DPREOF'
+          #!/usr/bin/env bash
+          # 编译 Rust 侧（libdps_ui.so）并塞进 jniLibs —— Linux / WSL 版。
+          #
+          # 用法（仓库根或 android/ 下都行）：
+          #   bash android/build-native.sh            # release
+          #   bash android/build-native.sh dev        # 调试版，体积大、跑得慢，仅排错用
+          #
+          # 前置：
+          #   rustup target add aarch64-linux-android
+          #   cargo install cargo-ndk
+          #   Android SDK（platforms;android-36 / build-tools）+ NDK
+          #
+          # 环境变量（都没设时按常见路径猜）：
+          #   ANDROID_HOME       SDK 根目录
+          #   ANDROID_NDK_HOME   NDK 根目录（没设则找 $ANDROID_HOME/ndk/*）
+          #   GH_PROXY           可选，GitHub 反代前缀，如 https://gh-proxy.com
+          set -euo pipefail
+
+          PROFILE="${1:-release}"
+          case "$PROFILE" in
+              release) CARGO_PROFILE_FLAG="--release" ;;
+              dev)     CARGO_PROFILE_FLAG="" ;;
+              *) echo "用法: $0 [release|dev]" >&2; exit 2 ;;
+          esac
+
+          # android/ 的上一级是仓库根
+          ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+          TARGET_TRIPLE="aarch64-linux-android"
+          ABI="arm64-v8a"
+          OUT_DIR="$ROOT/android/app/src/main/jniLibs"
+
+          command -v cargo    >/dev/null || { echo "先装 Rust：https://rustup.rs" >&2; exit 1; }
+          command -v cargo-ndk >/dev/null || { echo "先执行 cargo install cargo-ndk" >&2; exit 1; }
+
+          # ---- SDK / NDK ----
+          : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$ANDROID_HOME" ]; then
+              for d in "$HOME/Android/Sdk" "$HOME/android-sdk" /opt/android-sdk /usr/lib/android-sdk; do
+                  [ -d "$d" ] && ANDROID_HOME="$d" && break
+              done
+          fi
+          [ -n "$ANDROID_HOME" ] || { echo "找不到 Android SDK：请设 ANDROID_HOME" >&2; exit 1; }
+          export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+              ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+          fi
+          # 不少人（包括 WSL 里的常见装法）是把 NDK 单独解压出来的，不在 SDK 目录下。
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+              for d in "$HOME"/android-ndk* /opt/android-ndk* /usr/local/android-ndk*; do
+                  [ -d "$d/toolchains" ] && ANDROID_NDK_HOME="$d" && break
+              done
+          fi
+          [ -n "${ANDROID_NDK_HOME:-}" ] || { echo "找不到 NDK：请设 ANDROID_NDK_HOME" >&2; exit 1; }
+          export ANDROID_NDK_HOME ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          echo "SDK: $ANDROID_HOME"
+          echo "NDK: $ANDROID_NDK_HOME"
+
+          # ---- 失效的依赖地址 ----
+          # 上游几个 fork 的账号 `2278535805` 已改名为 `Mivik`，旧地址一律 404。
+          # 不直接改 Cargo.toml / Cargo.lock：一处 URL 改动会让同一个 miniquad 变成两个 source，
+          # 编译期报一堆「expected miniquad::UniformType, found miniquad::UniformType」。
+          # 所以只在 git 传输层做 URL 重写（cargo 的 [patch] 救不了「git 依赖的传递 git 依赖」，
+          # source 替换也不支持 git 源）。
+          #
+          # 可选环境变量 GH_PROXY：GitHub 反代前缀（如 https://gh-proxy.com），国内直连
+          # github 的 git 通道经常卡到超时。注意 insteadOf 只做一次前缀替换，所以改名规则
+          # 和反代前缀要拼在一起写。
+          PREFIX="${GH_PROXY:+${GH_PROXY%/}/}"
+          # 每项是「新地址|旧地址」：url.<新>.insteadOf = <旧>，即看到旧地址就换成新地址。
+          _renames=(
+              "https://github.com/Mivik/prpr-macroquad|https://github.com/2278535805/prpr-macroquad"
+              "https://github.com/Mivik/prpr-miniquad|https://github.com/2278535805/prpr-miniquad"
+              "https://github.com/Mivik/sasa|https://github.com/2278535805/sasa"
+          )
+          _i=0
+          for _pair in "${_renames[@]}"; do
+              declare -x "GIT_CONFIG_KEY_$_i=url.${PREFIX}${_pair%%|*}.insteadOf"
+              declare -x "GIT_CONFIG_VALUE_$_i=${_pair##*|}"
+              _i=$((_i + 1))
+          done
+          if [ -n "$PREFIX" ]; then
+              declare -x "GIT_CONFIG_KEY_$_i=url.${PREFIX}https://github.com/.insteadOf"
+              declare -x "GIT_CONFIG_VALUE_$_i=https://github.com/"
+              _i=$((_i + 1))
+          fi
+          declare -x "GIT_CONFIG_COUNT=$_i"
+          unset _renames _pair _i PREFIX
+          # .cargo/config.toml 里开了 git-fetch-with-cli，上面的重写才会生效
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+
+          # ---- 把「只存在于合并历史里的 commit」灌进 cargo 的 git 缓存 ----
+          # prpr-macroquad 被锁定的 60ded482 不在任何分支 tip 上（父提交一个是 fork 自己的分支、
+          # 一个是当时的 upstream master，而 master 后来被重置过）。GitHub 允许按 SHA 取，
+          # 但 `git clone` 不会带下来，cargo 首次克隆因此报 "revision ... not found"。
+          # 做法：先让它克隆（失败也会留下缓存目录），再把缺的 commit 单独 fetch 进去，重试几轮。
+          MQ_REV="60ded48293ae93b7d17b2cf614a9c3f5abc7e61d"
+          CARGO_GIT_DB="${CARGO_HOME:-$HOME/.cargo}/git/db"
+
+          seed_repo() {
+              local db="$1" url="$2" rev="$3"
+              rm -rf "$db"; mkdir -p "$db"
+              git init -q --bare "$db" || return 1
+              git -C "$db" remote add origin "$url" 2>/dev/null || true
+              git -C "$db" fetch -q --force --update-head-ok origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null
+              git -C "$db" fetch -q --force --update-head-ok origin "+$rev:refs/commit/$rev" || return 1
+              echo "  补进 $(basename "$db") @ ${rev:0:8}"
+          }
+
+          prepare_git_cache() {
+              local round db
+              for round in 1 2 3; do
+                  cargo fetch --target "$TARGET_TRIPLE" >/dev/null 2>&1 && return 0
+                  # 第一轮失败可能只是 crates.io 索引没拉完，缓存目录还没建出来，所以多跑几轮
+                  for db in "$CARGO_GIT_DB"/prpr-macroquad-*; do
+                      [ -d "$db" ] || continue
+                      git -C "$db" cat-file -e "$MQ_REV" 2>/dev/null && continue
+                      seed_repo "$db" "https://github.com/2278535805/prpr-macroquad" "$MQ_REV"
+                  done
+              done
+              echo "警告：依赖没能全部拉下来，继续编译（可能直接失败）" >&2
+              return 0
+          }
+
+          echo "拉取依赖……"
+          prepare_git_cache
+
+          # ---- FFmpeg 静态库（prpr-avc 用，仓库里不带） ----
+          LIBS_ROOT="$ROOT/DPS/prpr-avc/static-lib"
+          LIBS_DIR="$LIBS_ROOT/$TARGET_TRIPLE"
+          if [ ! -f "$LIBS_DIR/libavformat.a" ]; then
+              FFMPEG_VER="20260730_v0"
+              URL="${GH_PROXY:+${GH_PROXY%/}/}https://github.com/TeamFlos/prpr-avc-ffmpeg/releases/download/$FFMPEG_VER/$TARGET_TRIPLE.tar.gz"
+              echo "下载 FFmpeg 静态库：$URL"
+              mkdir -p "$LIBS_DIR"
+              TMP="$(mktemp -d)"
+              curl -fSL --retry 5 --retry-all-errors -o "$TMP/ff.tar.gz" "$URL"
+              tar -xzf "$TMP/ff.tar.gz" -C "$LIBS_DIR"
+              rm -rf "$TMP"
+          fi
+          export PRPR_AVC_LIBS="$LIBS_ROOT"
+          echo "PRPR_AVC_LIBS: $LIBS_ROOT"
+
+          # ---- 编 dps-ui ----
+          echo "cargo ndk -t $ABI -o $OUT_DIR build -p dps-ui $CARGO_PROFILE_FLAG"
+          cd "$ROOT"
+          # shellcheck disable=SC2086
+          cargo ndk -t "$ABI" -o "$OUT_DIR" build -p dps-ui $CARGO_PROFILE_FLAG
+
+          SO="$OUT_DIR/$ABI/libdps_ui.so"
+          [ -f "$SO" ] || { echo "没生成 $SO" >&2; exit 1; }
+
+          # 剥符号：38MB -> 28MB（AGP 自己那步 strip 需要 ndkVersion，单独装的 NDK 认不出来，
+          # 这里直接用 NDK 的 llvm-strip 做掉，省得依赖 Gradle 那边的配置）。
+          STRIP="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | head -1)"
+          if [ -n "$STRIP" ]; then
+              "$STRIP" --strip-unneeded "$SO" && echo "stripped: $(du -h "$SO" | cut -f1)"
+          fi
+
+          echo "OK -> $SO ($(du -h "$SO" | cut -f1))"
+          echo "接着跑：cd android && ./gradlew assembleDebug"
+          DPREOF
+          cat > src/android/settings.gradle.kts <<'DPREOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "DPRecorder"
+          include(":app")
+          DPREOF
+          cat > src/android/build.gradle.kts <<'DPREOF'
+          // 顶层构建：只声明插件版本，具体配置在 app/ 里。
+          plugins {
+              id("com.android.application") version "8.11.1" apply false
+          }
+          DPREOF
+          cat > src/android/gradle.properties <<'DPREOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          android.nonTransitiveRClass=true
+          DPREOF
+          mkdir -p src/android/app
+          cat > src/android/app/build.gradle.kts <<'DPREOF'
+          // DPRecorder —— Android 宿主模块。
+          //
+          // Rust 侧（DPS 引擎，crate `dps-ui`）编出 libdps_ui.so，用 jniLibs 方式打进 APK；
+          // 这里只负责 Activity / SurfaceView / 权限 / 资源目录，不参与 Rust 编译，避免在
+          // Gradle 里再引一套 NDK 构建脚本（构建命令见 android/README.md）。
+          plugins {
+              id("com.android.application")
+          }
+
+          android {
+              namespace = "com.daogemm.dpr"
+              compileSdk = 36
+
+              defaultConfig {
+                  applicationId = "com.daogemm.dpr"
+                  minSdk = 26
+                  targetSdk = 36
+                  versionCode = 1
+                  versionName = "1.2.8"
+
+                  // 只有 aarch64 有现成的 FFmpeg 静态库（TeamFlos/prpr-avc-ffmpeg 的
+                  // aarch64-linux-android.tar.gz），x86_64 拿不到，所以模拟器上跑不了带视频的构建。
+                  ndk {
+                      abiFilters += listOf("arm64-v8a")
+                  }
+              }
+
+              // 引擎启动时调 `set_pc_assets_folder("assets")`（DPS/dps/src/core.rs），
+              // macroquad 的 load_file 会把 "assets/" 前缀拼在前面，所以 APK 里必须是
+              // `assets/assets/...` 这一层。仓库根的 assets/ 由下面的 syncEngineAssets 拷进来。
+              sourceSets["main"].assets.srcDirs("src/main/assets")
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      // 引擎是 Rust 静态链接进来的，Java 侧不做混淆也足够；
+                      // 真要开混淆时记得保留 quad_native.QuadNative 的原生方法名。
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = false
+                  }
+              }
+          }
+
+          dependencies {
+              // 刻意不引 AndroidX：宿主只用到平台 API，少一层依赖少一处编译变数。
+          }
+
+          /**
+           * 把仓库根的 `assets/` 同步成 `src/main/assets/assets/`。
+           *
+           * 不做成 sourceSets 直接指向仓库根：那样 APK 里是 `assets/font.ttf`，
+           * 而引擎的 load_file 会拼成 `assets/assets/font.ttf`，运行期全部 404。
+           */
+          val syncEngineAssets by tasks.registering(Copy::class) {
+              val repoAssets = rootProject.projectDir.parentFile.resolve("assets")
+              from(repoAssets)
+              into(layout.projectDirectory.dir("src/main/assets/assets"))
+              // 大文件多，跳过没变的；只在这些文件真的改了的时候重拷。
+              duplicatesStrategy = DuplicatesStrategy.INCLUDE
+          }
+
+          tasks.named("preBuild") {
+              dependsOn(syncEngineAssets)
+          }
+          DPREOF
+          mkdir -p src/android/app/src/main
+          cat > src/android/app/src/main/AndroidManifest.xml <<'DPREOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <!-- 引擎的网络功能（检查更新、在线谱面）全部走 reqwest；DNS/HTTP 需要这条。 -->
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <!-- 游玩时的判定震动（可选，缺失时引擎静默跳过）。 -->
+              <uses-permission android:name="android.permission.VIBRATE" />
+
+              <!-- 引擎是 macroquad / OpenGL ES 3.0 渲染的。 -->
+              <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="true" />
+
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:largeHeap="true"
+                  android:theme="@style/AppTheme">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="sensorLandscape"
+                      android:resizeableActivity="false"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|navigation"
+                      android:theme="@style/AppTheme">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          DPREOF
+          mkdir -p src/android/app/src/main/res/values
+          cat > src/android/app/src/main/res/values/colors.xml <<'DPREOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <!-- 自适应图标背景色，配合 mipmap-anydpi-v26/ic_launcher.xml。 -->
+              <color name="ic_launcher_background">#fff</color>
+          </resources>
+          DPREOF
+          cat > src/android/app/src/main/res/values/strings.xml <<'DPREOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">DPRecorder</string>
+          </resources>
+          DPREOF
+          cat > src/android/app/src/main/res/values/styles.xml <<'DPREOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <!-- 全屏、无标题栏：引擎按整块 Surface 绘制，状态栏会吃掉画面。 -->
+              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:windowNoTitle">true</item>
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:windowContentOverlay">@null</item>
+              </style>
+          </resources>
+          DPREOF
+          mkdir -p src/android/app/src/main/res/mipmap-anydpi-v26
+          cat > src/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'DPREOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+            <background android:drawable="@color/ic_launcher_background"/>
+          </adaptive-icon>
+          DPREOF
+          mkdir -p src/android/app/src/main/java/quad_native
+          cat > src/android/app/src/main/java/quad_native/QuadNative.java <<'DPREOF'
+          package quad_native;
+
+          import android.view.Surface;
+
+          /**
+           * JNI 桥。包名 `quad_native` 与类名 `QuadNative` 是**硬约定**：
+           * miniquad 的 Android 后端按 `Java_quad_1native_QuadNative_*` 导出符号
+           * （见 prpr-miniquad/src/native/android.rs），改名会让 System.loadLibrary 后找不到实现。
+           *
+           * 方法分两组：
+           * <ul>
+           *   <li>miniquad 引擎回调（activityOn* / surfaceOn*）：渲染、输入、生命周期；</li>
+           *   <li>DPS 引擎回调（libActivityOn* / set*）：数据目录、DPI、文件选择、重力感应。</li>
+           * </ul>
+           */
+          public final class QuadNative {
+              private QuadNative() {}
+
+              // ---- miniquad：Activity 生命周期 ----
+              /**
+               * 必须在**任何**其他调用之前执行：初始化 ndk-context（JNI VM + Activity 全局引用）
+               * 与 rustls 的安卓证书校验器。引擎的 setDataPath / open_url 都依赖它。
+               */
+              public static native void initializeContext(Object activity);
+              public static native void releaseContext();
+
+              public static native void activityOnCreate(Object activity);
+              public static native void activityOnResume();
+              public static native void activityOnPause();
+              public static native void activityOnDestroy();
+
+              // ---- miniquad：Surface / 输入 ----
+              public static native void surfaceOnSurfaceCreated(Surface surface);
+              public static native void surfaceOnSurfaceDestroyed(Surface surface);
+              public static native void surfaceOnSurfaceChanged(Surface surface, int width, int height);
+              public static native void surfaceOnTouch(int id, int phase, float x, float y);
+              public static native void surfaceOnKeyDown(int keycode);
+              public static native void surfaceOnKeyUp(int keycode);
+              public static native void surfaceOnCharacter(int character);
+
+              // ---- DPS：生命周期（游戏侧额外要暂停/恢复/失焦） ----
+              public static native void libActivityOnPause();
+              public static native void libActivityOnResume();
+              public static native void libActivityOnWindowFocusChanged(boolean hasFocus);
+              public static native void libActivityOnDestroy();
+
+              // ---- DPS：运行环境 ----
+              /** 用户可写根目录（一般是 context.getFilesDir()）。必须在 activityOnCreate 之前调。 */
+              public static native void setDataPath(String path);
+              /** 临时目录（一般是 context.getCacheDir()）。 */
+              public static native void setTempDir(String path);
+              /** 屏幕 DPI，引擎用来换算 UI 尺寸。 */
+              public static native void setDpi(int dpi);
+
+              // ---- DPS：文件导入 ----
+              /** 用户选完文件后，把**已落盘**的绝对路径交给引擎。 */
+              public static native void setChosenFile(String path);
+              public static native void markImport();
+              public static native void markImportRespack();
+              /** 文本输入框的回填。 */
+              public static native void setInputText(String text);
+
+              // ---- DPS：传感器 ----
+              public static native void updateGyroScope(float x, float y, float z, long timestampNanos);
+              public static native void updateGravity(float roll, float pitch, float yaw);
+
+              // ---- DPS：防沉迷回调（feature "aa" 才真正收发，这里保留符号） ----
+              public static native void antiAddictionCallback(int code);
+          }
+          DPREOF
+          mkdir -p src/android/app/src/main/java/com/daogemm/dpr
+          cat > src/android/app/src/main/java/com/daogemm/dpr/MainActivity.java <<'DPREOF'
+          package com.daogemm.dpr;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.hardware.Sensor;
+          import android.hardware.SensorEvent;
+          import android.hardware.SensorEventListener;
+          import android.hardware.SensorManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.OpenableColumns;
+          import android.text.InputType;
+          import android.util.Log;
+          import android.view.View;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.EditText;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          import quad_native.QuadNative;
+
+          /**
+           * Android 宿主入口。
+           *
+           * 与桌面端（DPR，Tauri + Vue）不同，这里没有独立的编辑器/渲染进程：直接跑 DPS 引擎
+           * （crate `dps-ui`，编成 libdps_ui.so），由引擎自己画 UI 与谱面。
+           *
+           * 启动顺序有硬性要求：
+           * setDataPath / setTempDir / setDpi 必须早于 {@link QuadNative#activityOnCreate}，
+           * 因为后者会立即 spawn 引擎线程并读这些目录（见 prpr-miniquad 的
+           * Java_quad_1native_QuadNative_activityOnCreate）。
+           */
+          public class MainActivity extends Activity implements SensorEventListener {
+
+              private static final String TAG = "DPRecorder";
+              private static final int REQ_PICK_FILE = 1001;
+
+              static {
+                  // 与 dps-ui 的 [lib] name 对应：libdps_ui.so
+                  System.loadLibrary("dps_ui");
+              }
+
+              private QuadSurface view;
+              private SensorManager sensorManager;
+              private Sensor gyroSensor;
+              private Sensor accelSensor;
+
+              /** 引擎 request_file / input_text 的返回值由这里落盘后回填。 */
+              private String pendingFileId;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  // 0) JNI 上下文：ndk-context（VM + Activity）与 rustls 的证书校验器都在这步初始化，
+                  //    setDataPath 内部就会用到，所以必须先于其他 native 调用。
+                  QuadNative.initializeContext(this);
+
+                  // 1) 运行环境：必须在引擎启动线程之前交代清楚。
+                  //
+                  // 数据根优先用**外部**应用目录（/sdcard/Android/data/<pkg>/files）：
+                  // appendant/ 皮肤包要用户自己往里放，内部目录 adb 也够不着。
+                  File dataRoot = getExternalFilesDir(null);
+                  if (dataRoot == null) {
+                      dataRoot = getFilesDir();
+                  }
+                  QuadNative.setDataPath(dataRoot.getAbsolutePath());
+                  QuadNative.setTempDir(getCacheDir().getAbsolutePath());
+                  QuadNative.setDpi(getResources().getDisplayMetrics().densityDpi);
+
+                  // 2) 画面
+                  view = new QuadSurface(this);
+                  setContentView(view);
+                  enterImmersive();
+
+                  // 3) 传感器（陀螺仪 / 重力）：引擎侧没有自己注册 Android 传感器。
+                  sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+                  if (sensorManager != null) {
+                      gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+                      accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                  }
+
+                  // 4) 启动引擎（内部会 spawn 渲染线程，本调用很快返回）
+                  QuadNative.activityOnCreate(this);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  enterImmersive();
+                  QuadNative.activityOnResume();
+                  QuadNative.libActivityOnResume();
+                  if (sensorManager != null) {
+                      if (gyroSensor != null) {
+                          sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
+                      }
+                      if (accelSensor != null) {
+                          sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+                      }
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  if (sensorManager != null) {
+                      sensorManager.unregisterListener(this);
+                  }
+                  QuadNative.libActivityOnPause();
+                  QuadNative.activityOnPause();
+                  super.onPause();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      enterImmersive();
+                  }
+                  QuadNative.libActivityOnWindowFocusChanged(hasFocus);
+              }
+
+              @Override
+              protected void onDestroy() {
+                  QuadNative.libActivityOnDestroy();
+                  QuadNative.activityOnDestroy();
+                  QuadNative.releaseContext();
+                  super.onDestroy();
+              }
+
+              private void enterImmersive() {
+                  View decor = getWindow().getDecorView();
+                  decor.setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                  | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+              }
+
+              // ------------------------------------------------------------------
+              // 引擎 → Java 的回调（名字与签名由 dps 的 GetMethodID 固定，不能改）
+              // ------------------------------------------------------------------
+
+              /** 引擎要选文件（导入谱面 / 导入资源包）时调用。 */
+              public void chooseFile() {
+                  runOnUiThread(() -> {
+                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                      intent.setType("*/*");
+                      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      try {
+                          startActivityForResult(intent, REQ_PICK_FILE);
+                      } catch (Exception e) {
+                          Log.e(TAG, "open document failed", e);
+                      }
+                  });
+              }
+
+              /** 引擎要打开外部链接（更新页、关于页里的仓库地址）。 */
+              public void openUrl(String url) {
+                  runOnUiThread(() -> {
+                      try {
+                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                      } catch (Exception e) {
+                          Log.e(TAG, "open url failed: " + url, e);
+                      }
+                  });
+              }
+
+              /** 引擎要弹文本输入框：`inputText(text, isPassword, title, hint)`。 */
+              public void inputText(String text, boolean isPassword, String title, String hint) {
+                  runOnUiThread(() -> {
+                      EditText edit = new EditText(this);
+                      edit.setText(text == null ? "" : text);
+                      edit.setHint(hint == null ? "" : hint);
+                      if (isPassword) {
+                          edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                      }
+                      AlertDialog dialog = new AlertDialog.Builder(this)
+                              .setTitle(title == null ? "" : title)
+                              .setView(edit)
+                              .setPositiveButton(android.R.string.ok, (d, w) -> QuadNative.setInputText(edit.getText().toString()))
+                              // 取消也要回填一次（空串），否则引擎的输入状态会一直挂着等结果。
+                              // 注意不能传 null：JNI 侧会直接 GetStringUTFChars(null) 崩掉。
+                              .setNegativeButton(android.R.string.cancel, (d, w) -> QuadNative.setInputText(""))
+                              .create();
+                      dialog.show();
+                      edit.requestFocus();
+                      InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                      if (imm != null) {
+                          imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+                      }
+                  });
+              }
+
+              // ------------------------------------------------------------------
+              // SAF 结果 → 落盘 → 回填引擎
+              // ------------------------------------------------------------------
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode != REQ_PICK_FILE) {
+                      return;
+                  }
+                  if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                      // 用户取消：回填空串让引擎自己收尾。
+                      QuadNative.setChosenFile("");
+                      return;
+                  }
+                  final Uri uri = data.getData();
+                  new Thread(() -> {
+                      String path = copyToCache(uri);
+                      runOnUiThread(() -> QuadNative.setChosenFile(path == null ? "" : path));
+                  }).start();
+              }
+
+              /**
+               * 把 content:// 拷进 cache/import/，返回绝对路径；失败返回 null。
+               * 引擎只认**文件路径**（谱面是 zip，要随机读），不能直接吃 content URI。
+               */
+              private String copyToCache(Uri uri) {
+                  String name = queryDisplayName(uri);
+                  if (name == null || name.isEmpty()) {
+                      name = "import_" + System.currentTimeMillis();
+                  }
+                  // 去掉路径分隔符，避免 SAF 返回的怪名字把目录打穿。
+                  name = name.replace('/', '_').replace('\\', '_');
+                  File dir = new File(getCacheDir(), "import");
+                  if (!dir.isDirectory() && !dir.mkdirs()) {
+                      return null;
+                  }
+                  File out = new File(dir, name);
+                  try (InputStream in = getContentResolver().openInputStream(uri);
+                       OutputStream os = new FileOutputStream(out)) {
+                      if (in == null) {
+                          return null;
+                      }
+                      byte[] buf = new byte[64 * 1024];
+                      int n;
+                      while ((n = in.read(buf)) > 0) {
+                          os.write(buf, 0, n);
+                      }
+                      return out.getAbsolutePath();
+                  } catch (Exception e) {
+                      Log.e(TAG, "copy import failed: " + uri, e);
+                      return null;
+                  }
+              }
+
+              private String queryDisplayName(Uri uri) {
+                  ContentResolver cr = getContentResolver();
+                  try (Cursor c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) {
+                          int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                          if (idx >= 0) {
+                              return c.getString(idx);
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return null;
+              }
+
+              // ------------------------------------------------------------------
+              // 传感器
+              // ------------------------------------------------------------------
+
+              @Override
+              public void onSensorChanged(SensorEvent event) {
+                  if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
+                      QuadNative.updateGyroScope(event.values[0], event.values[1], event.values[2], event.timestamp);
+                  } else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
+                      float x = event.values[0];
+                      float y = event.values[1];
+                      float z = event.values[2];
+                      float roll = (float) Math.atan2(-x, Math.sqrt(y * y + z * z));
+                      float pitch = (float) Math.atan2(y, Math.sqrt(x * x + z * z));
+                      QuadNative.updateGravity(roll, pitch, 0f);
+                  }
+              }
+
+              @Override
+              public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                  // 引擎不用精度信息
+              }
+          }
+          DPREOF
+          cat > src/android/app/src/main/java/com/daogemm/dpr/QuadSurface.java <<'DPREOF'
+          package com.daogemm.dpr;
+
+          import android.content.Context;
+          import android.util.Log;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.Surface;
+          import android.view.SurfaceHolder;
+          import android.view.SurfaceView;
+          import android.view.View;
+
+          import quad_native.QuadNative;
+
+          /**
+           * 承载引擎画面的 SurfaceView。
+           *
+           * 触摸/按键的转换逻辑与 miniquad 官方模板一致：引擎侧只有
+           * `surfaceOnTouch(id, phase, x, y)` 一个入口，phase 约定
+           * 0=move、1=up、2=down、3=cancel，多指时用 pointerId 区分。
+           */
+          final class QuadSurface extends SurfaceView implements View.OnTouchListener, View.OnKeyListener, SurfaceHolder.Callback {
+
+              private static final String TAG = "DPRecorder";
+
+              QuadSurface(Context context) {
+                  super(context);
+                  getHolder().addCallback(this);
+                  setFocusable(true);
+                  setFocusableInTouchMode(true);
+                  requestFocus();
+                  setOnTouchListener(this);
+                  setOnKeyListener(this);
+              }
+
+              @Override
+              public void surfaceCreated(SurfaceHolder holder) {
+                  Log.i(TAG, "surfaceCreated");
+                  QuadNative.surfaceOnSurfaceCreated(holder.getSurface());
+              }
+
+              @Override
+              public void surfaceDestroyed(SurfaceHolder holder) {
+                  Log.i(TAG, "surfaceDestroyed");
+                  QuadNative.surfaceOnSurfaceDestroyed(holder.getSurface());
+              }
+
+              @Override
+              public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                  QuadNative.surfaceOnSurfaceChanged(holder.getSurface(), width, height);
+              }
+
+              @Override
+              public boolean onTouch(View v, MotionEvent event) {
+                  final int pointerCount = event.getPointerCount();
+                  switch (event.getActionMasked()) {
+                      case MotionEvent.ACTION_MOVE:
+                          for (int i = 0; i < pointerCount; i++) {
+                              QuadNative.surfaceOnTouch(event.getPointerId(i), 0, event.getX(i), event.getY(i));
+                          }
+                          break;
+                      case MotionEvent.ACTION_UP:
+                          QuadNative.surfaceOnTouch(event.getPointerId(0), 1, event.getX(0), event.getY(0));
+                          break;
+                      case MotionEvent.ACTION_DOWN:
+                          QuadNative.surfaceOnTouch(event.getPointerId(0), 2, event.getX(0), event.getY(0));
+                          break;
+                      case MotionEvent.ACTION_POINTER_UP: {
+                          final int idx = event.getActionIndex();
+                          QuadNative.surfaceOnTouch(event.getPointerId(idx), 1, event.getX(idx), event.getY(idx));
+                          break;
+                      }
+                      case MotionEvent.ACTION_POINTER_DOWN: {
+                          final int idx = event.getActionIndex();
+                          QuadNative.surfaceOnTouch(event.getPointerId(idx), 2, event.getX(idx), event.getY(idx));
+                          break;
+                      }
+                      case MotionEvent.ACTION_CANCEL:
+                          for (int i = 0; i < pointerCount; i++) {
+                              QuadNative.surfaceOnTouch(event.getPointerId(i), 3, event.getX(i), event.getY(i));
+                          }
+                          break;
+                      default:
+                          break;
+                  }
+                  return true;
+              }
+
+              @SuppressWarnings("deprecation")
+              @Override
+              public boolean onKey(View v, int keyCode, KeyEvent event) {
+                  if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode != 0) {
+                      QuadNative.surfaceOnKeyDown(keyCode);
+                  }
+                  if (event.getAction() == KeyEvent.ACTION_UP && keyCode != 0) {
+                      QuadNative.surfaceOnKeyUp(keyCode);
+                  }
+                  if (event.getAction() == KeyEvent.ACTION_UP || event.getAction() == KeyEvent.ACTION_MULTIPLE) {
+                      int character = event.getUnicodeChar();
+                      if (character == 0) {
+                          String characters = event.getCharacters();
+                          if (characters != null && characters.length() > 0) {
+                              character = characters.charAt(0);
+                          }
+                      }
+                      if (character != 0) {
+                          QuadNative.surfaceOnCharacter(character);
+                      }
+                  }
+                  return true;
+              }
+          }
+          DPREOF
+          mkdir -p src/patches
+          cat > src/patches/android-port.patch <<'DPREOF'
+          --- a/DPS/dps/src/core/appendant.rs
+          +++ b/DPS/dps/src/core/appendant.rs
+          @@ -88,10 +88,33 @@
+           pub const NOISE_OFF_FILES: &[&str] = &["noise_off.png", "noise_off.gif"];
+           
+           
+          +/// Android 上的「用户数据根目录」（Java 侧传 `getExternalFilesDir(null)`，
+          +/// 即 `/sdcard/Android/data/<包名>/files`），由 `QuadNative.setDataPath()` 灌进来
+          +/// （见 `dps-ui/src/lib.rs`）。
+          +///
+          +/// 安卓没有可写的程序目录 —— `current_exe()` 指向 `/system/bin/*` 之类的只读位置，
+          +/// 用它在沙箱里连建目录都会失败，所以这里单独记一份真实可写根。
+          +#[cfg(target_os = "android")]
+          +static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+          +
+          +/// 登记 Android 的数据根目录（`setDataPath` 时调用一次）。重复调用无副作用。
+          +#[cfg(target_os = "android")]
+          +pub fn set_data_root(root: impl Into<PathBuf>) {
+          +    let _ = DATA_ROOT.set(root.into());
+          +}
+          +
+           /// `appendant/` 的绝对路径。取不到程序路径时返回 `None`。
+           pub fn dir() -> Option<PathBuf> {
+          -    let exe = std::env::current_exe().ok()?;
+          -    Some(exe.parent()?.join(APPENDANT_DIR))
+          +    // 安卓：`<files>/appendant`，由用户自己把 zip 放进去（见 android/README.md）。
+          +    #[cfg(target_os = "android")]
+          +    {
+          +        DATA_ROOT.get().map(|root| root.join(APPENDANT_DIR))
+          +    }
+          +    #[cfg(not(target_os = "android"))]
+          +    {
+          +        let exe = std::env::current_exe().ok()?;
+          +        Some(exe.parent()?.join(APPENDANT_DIR))
+          +    }
+           }
+           
+           /// 在指定目录里找一个包：`<dir>/<包名>.zip` 优先，其次同名目录。
+          --- a/DPS/dps/src/core.rs
+          +++ b/DPS/dps/src/core.rs
+          @@ -79,11 +79,17 @@
+           pub use video::{Video, VideoAttach};
+           
+           pub fn init_assets() {
+          -    if let Ok(mut exe) = std::env::current_exe() {
+          -        while exe.pop() {
+          -            if exe.join("assets").exists() {
+          -                std::env::set_current_dir(exe).unwrap();
+          -                break;
+          +    // Android/iOS 上没有「程序目录」：资源打进 APK 的 assets/，由 miniquad 的
+          +    // AAssetManager 读取（见 `prpr-miniquad/src/native/android.rs::load_asset`），
+          +    // `current_exe()` 在这里指向 /system/bin 之类的只读路径，走它只会把进程工作目录改坏。
+          +    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+          +    {
+          +        if let Ok(mut exe) = std::env::current_exe() {
+          +            while exe.pop() {
+          +                if exe.join("assets").exists() {
+          +                    std::env::set_current_dir(exe).unwrap();
+          +                    break;
+          +                }
+                       }
+                   }
+               }
+          --- a/DPS/dps/src/log.rs
+          +++ b/DPS/dps/src/log.rs
+          @@ -296,7 +296,8 @@
+                   let meta = event.metadata();
+           
+                   let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+          -        #[cfg(not(target_os = "android"))]
+          +        // 这个 cfg 门控是个 bug：下面 323 行的落盘日志无条件用到 `level`，
+          +        // 一旦真按 android 编就报 E0425。安卓端也要写日志文件，所以不门控。
+                   let level = match *meta.level() {
+                       Level::TRACE => "TRACE",
+                       Level::DEBUG => "DEBUG",
+          --- a/DPS/dps-ui/src/lib.rs
+          +++ b/DPS/dps-ui/src/lib.rs
+          @@ -454,7 +454,12 @@
+           #[no_mangle]
+           pub unsafe extern "C" fn Java_quad_1native_QuadNative_setDataPath(_: *mut std::ffi::c_void, _: *const std::ffi::c_void, path: ndk_sys::jstring) {
+               let env = crate::miniquad::native::attach_jni_env();
+          -    *DATA_PATH.lock().unwrap() = Some(string_from_java(env, path));
+          +    let path = string_from_java(env, path);
+          +    // 安卓没有可写的「程序目录」：`appendant/`、`data/`、`respack/` 全挂在 Java 传进来的
+          +    // 外部应用目录下，这里把根目录同步给引擎（见 `dps::core::appendant`）。
+          +    let _ = std::fs::create_dir_all(&path);
+          +    dps::core::appendant::set_data_root(&path);
+          +    *DATA_PATH.lock().unwrap() = Some(path);
+           }
+           
+           #[cfg(target_os = "android")]
+          --- a/DPS/dps-ui/src/page/settings.rs
+          +++ b/DPS/dps-ui/src/page/settings.rs
+          @@ -126,6 +126,9 @@
+                               if pos == 1 {
+                                   let data = get_data_mut();
+                                   data.config = Default::default();
+          +                        // `fullscreen_mode` 这个配置项只在桌面端存在（见 dps/src/config.rs），
+          +                        // 安卓/iOS 是全屏的应用，没有可切换的窗口模式。
+          +                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                                   macroquad::window::set_fullscreen(data.config.fullscreen_mode);
+                                   BGM_VOLUME_UPDATED.store(true, Ordering::Relaxed);
+                                   if let Err(err) = save_data() {
+          DPREOF
+          chmod +x src/android/build-native.sh
+      - name: 应用 Rust 侧补丁
+        run: |
+          cd src
+          git apply --verbose patches/android-port.patch
+
+      - name: JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # 不用 android-actions/setup-android@v3：它启动时会跑 `sdkmanager tools`，
+      # 而 `tools` 这个包已经从 SDK 仓库里下架了，直接 exit 1。
+      # runner 镜像里本来就带 SDK 和 cmdline-tools，自己调 sdkmanager 更稳。
+      - name: Android SDK
+        run: |
+          : "${ANDROID_HOME:=/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          [ -n "$SDKMANAGER" ] || { echo "找不到 sdkmanager，SDK 布局变了" >&2; exit 1; }
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          echo "sdkmanager: $SDKMANAGER"
+
+      - name: NDK + platform + build-tools
+        run: |
+          # r29 是最新一版；万一仓库里还没同步，就往下退两级。
+          for v in 29.0.14206865 28.2.13676358 27.0.12077973; do
+            if "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;$v" >/dev/null 2>&1; then
+              echo "NDK: $v"
+              break
+            fi
+          done
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-36"
+          for bt in 36.0.0 35.0.0; do
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "build-tools;$bt" >/dev/null 2>&1 && break
+          done
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/platforms"
+
+      - name: Rust + aarch64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: android-arm64
+
+      - name: 环境自检
+        run: |
+          java -version 2>&1 | head -1
+          cargo -V
+          rustc -V
+          ls "$ANDROID_HOME/ndk"
+
+      - name: cargo-ndk
+        # taiki-e/install-action 没有 cargo-ndk 这个快捷名，直接编一个（约 1 分钟）。
+        run: cargo install cargo-ndk --locked
+
+      - name: 编 libdps_ui.so
+        run: |
+          cd src
+          bash android/build-native.sh
+
+      - name: Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 打 APK
+        run: |
+          cd src/android
+          gradle --no-daemon --stacktrace assembleDebug
+
+      - name: 汇总产物
+        run: |
+          ls -la src/android/app/build/outputs/apk/debug/
+          unzip -l src/android/app/build/outputs/apk/debug/app-debug.apk | head -20
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DPRecorder-${{ github.run_number }}-arm64-v8a
+          path: src/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          compression-level: 0

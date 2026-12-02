@@ -1431,6 +1431,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "nalgebra",
  "ndk-context",
+ "ndk-sys 0.2.2",
  "obfstr",
  "objc",
  "objc-foundation",
@@ -1466,6 +1467,24 @@ dependencies = [
  "web-sys",
  "winapi",
  "zip",
+]
+
+[[package]]
+name = "dps-android"
+version = "1.2.8"
+dependencies = [
+ "anyhow",
+ "dps",
+ "libc",
+ "macroquad",
+ "miniquad",
+ "nalgebra",
+ "ndk-context",
+ "ndk-sys 0.2.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

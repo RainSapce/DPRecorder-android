@@ -454,7 +454,12 @@ pub extern "C" fn Java_quad_1native_QuadNative_libActivityOnDestroy(_: *mut std:
 #[no_mangle]
 pub unsafe extern "C" fn Java_quad_1native_QuadNative_setDataPath(_: *mut std::ffi::c_void, _: *const std::ffi::c_void, path: ndk_sys::jstring) {
     let env = crate::miniquad::native::attach_jni_env();
-    *DATA_PATH.lock().unwrap() = Some(string_from_java(env, path));
+    let path = string_from_java(env, path);
+    // 安卓没有可写的「程序目录」：`appendant/`、`data/`、`respack/` 全挂在 Java 传进来的
+    // 外部应用目录下，这里把根目录同步给引擎（见 `dps::core::appendant`）。
+    let _ = std::fs::create_dir_all(&path);
+    dps::core::appendant::set_data_root(&path);
+    *DATA_PATH.lock().unwrap() = Some(path);
 }
 
 #[cfg(target_os = "android")]

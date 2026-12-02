@@ -121,7 +121,6 @@ pub struct Config {
     /// 「实时 BPM 染色」的 BPM 文本字号，与 `Ui::text` 的 size 同单位。
     pub chart_debug_ui_bpm_text_size: f32,
     pub chart_ratio: f32,
-    pub effect_chart_input: bool,
     pub all_good: bool,
     pub all_bad: bool,
     /// 「落点模拟」：只在 AUTOPLAY 下生效。
@@ -193,7 +192,6 @@ pub struct Config {
 
     pub render_line: bool,
     pub render_line_extra: bool,
-    pub hide_notes_on_negative_line_alpha: bool,
     pub render_note: bool,
     pub render_double_hint: bool,
     /// 「待判按键」：把**最近一个将要判定**的按键染成 `pending_note_color` 再画一遍。
@@ -525,6 +523,14 @@ pub struct Config {
     /// 简化噪域：只把方块自己的矩形铺成纯色，不含噪点 / 描边 / 火花
     /// （`enable` 前淡红、`enable` 后红），默认关闭
     pub simplified_block_area: bool,
+    /// 低性能噪域（照抄 Phira-Pro 的 `block_area_simple`）：不上传纹理、不拷场景、
+    /// 不跑特效着色器，只把方块矩形用默认材质铺成纯色 —— 平面扫描把重叠矩形并成
+    /// 不重叠的条带，重叠处不会叠暗。低端机 / 掉帧时开这个换流畅度。
+    ///
+    /// 与 [`Self::simplified_block_area`] 的区别：那个仍走官方材质（只是覆写 uniform
+    /// 压掉几项特效），画面观感是「简化版官方噪域」；这个完全换一条平坦渲染管线，
+    /// 没有噪点、描边、火花、场景快照，只有带透明度的纯色色块。默认关闭。
+    pub block_area_simple: bool,
     /// 「简化噪域文字」：简化噪域时在每个方块正中间印上它的噪域编号（从 1 开始），
     /// `disable` 相位取下面的淡色、`enable` 相位取下面的文字色。只在 `simplified_block_area` 打开时有意义，默认关闭。
     pub simplified_block_area_text: bool,
@@ -631,39 +637,6 @@ pub struct Config {
     /// 默认 500.（实际上等于不限）。
     pub water_sfx_max: f32,
 
-    // ---- 「谱面进岩浆」（高级 → 更多）----
-    /// 「谱面进岩浆」总开关（高级 → 更多）：打击按键时在谱面上方留下一小块岩浆并启用按键的灼烧血量。
-    /// 岩浆贴在屏幕顶边往下蔓延，碰到岩浆的按键开始灼烧，血量归零即死亡。默认关闭。
-    pub lava_fall: bool,
-    /// 岩浆的不透明度（0~1）。默认 0.85。
-    pub lava_opacity: f32,
-    /// 岩浆向下蔓延 / 下落的速度，单位「屏幕高 / 秒」。默认 0.12。
-    pub lava_flow_speed: f32,
-    /// 每块岩浆的半宽（屏幕宽的一半是 1）：宽度 = 2 × 这个值。默认 0.12。
-    pub lava_blob_size: f32,
-    /// 每块岩浆的最大长度：屏幕高的几分之几（1 = 整屏高）。长满之后整块开始往下掉。默认 0.35。
-    pub lava_length: f32,
-    /// 每个按键的血量（点）。碰到岩浆后按下面的节奏扣血，归零即「灼烧死亡」。默认 1.。
-    pub lava_hp: f32,
-    /// 「碰到岩浆后多久才开始灼烧」（秒）：碰到岩浆的这段时间里不扣血，烧够这么久之后才开始按
-    /// `lava_damage_interval` 的节奏扣血。**一旦点燃就不会熄灭**，离开岩浆也继续烧。默认 1.。
-    pub lava_burn_delay: f32,
-    /// 每次扣血的血量（点）。默认 1.。
-    pub lava_damage: f32,
-    /// 两次扣血之间的间隔（秒）：烧够 `lava_burn_delay` 之后每这么多秒扣一次 `lava_damage`，
-    /// 同时闪红一次并播一次灼烧 + 受击音效。默认 1.。
-    pub lava_damage_interval: f32,
-    /// 按键死亡后「常红 + 倾斜 + 淡出」持续多久（秒），之后彻底消失。默认 0.5。
-    pub lava_death_time: f32,
-    /// 按键死亡瞬间喷出的粒子数量。默认 8.。
-    pub lava_death_particles: f32,
-    /// 灼烧 / 受击音效的音量（0~1），音效取 `appendant/appendant.lavafall.zip` 里 `hit/` 下的素材
-    /// （缺包则不出声）。默认 0.5。
-    pub lava_sfx_volume: f32,
-    /// 灼烧 / 受击音效的并发上限：同一时刻最多同时响几个（夹到 1~512，小数向下取整）。
-    /// 默认 500.（实际上等于不限）。
-    pub lava_sfx_max: f32,
-
     /// 「噪域颜色」：简化噪域的填充颜色 rgb（0~1），默认 `#E61A1A`（红）；
     /// `enable` **之前**用它的淡色（向白色混 60%），减算块两种颜色都取反
     pub block_area_color: [f32; 3],
@@ -676,12 +649,6 @@ pub struct Config {
     /// 「噪域不透明度」：简化噪域填充的 alpha（0~1，默认 0.25）。< 1 时会另外补一圈合并后的
     /// 最外框，那一圈恒为 alpha = 1，不受这个值影响
     pub block_area_alpha: f32,
-    pub block_area_reveal: bool,
-    pub block_area_reveal_cutouts: bool,
-    pub block_area_reveal_outline: bool,
-    pub block_area_reveal_alpha: f32,
-    pub block_area_draw_on_top: bool,
-    pub block_area_ignore_skin: bool,
     /// 「噪域密度」：噪域边缘那圈像素颗粒的疏密，默认 2.5（= 1 时是上游硬编码的 `width / 8` 栅格）。
     /// 越大 ⇒ 颗粒格子越小、边缘越细越密、越贴近方块轮廓；越小 ⇒ 格子越大越粗。
     /// 落点是掩码栅格化的格边长（`native\mask.rs` 的 `Masks::cell`，`8 / density` 后夹到 2~32），
@@ -920,7 +887,6 @@ impl Default for Config {
             chart_debug_ui_bpm_text_offset: 0.04,
             chart_debug_ui_bpm_text_size: 0.4,
             chart_ratio: 1.0,
-            effect_chart_input: false,
             all_good: false,
             all_bad: false,
             touch_sim: false,
@@ -974,7 +940,6 @@ impl Default for Config {
 
             render_line: true,
             render_line_extra: true,
-            hide_notes_on_negative_line_alpha: true,
             render_note: true,
             render_double_hint: true,
             render_pending_note: false,
@@ -1129,6 +1094,7 @@ impl Default for Config {
             block_area_hover: true,
             block_area_hover_radius: 0.5,
             simplified_block_area: false,
+            block_area_simple: false,
             simplified_block_area_text: false,
             simplified_block_area_text_color: hex_color("#FF6094"),
             simplified_block_area_text_pale_color: hex_color("#FFFFFF"),
@@ -1154,28 +1120,9 @@ impl Default for Config {
             water_death_particles: 8.,
             water_sfx_volume: 0.5,
             water_sfx_max: 500.,
-            lava_fall: false,
-            lava_opacity: 0.85,
-            lava_flow_speed: 0.12,
-            lava_blob_size: 0.12,
-            lava_length: 0.35,
-            lava_hp: 1.,
-            lava_burn_delay: 1.,
-            lava_damage: 1.,
-            lava_damage_interval: 1.,
-            lava_death_time: 0.5,
-            lava_death_particles: 8.,
-            lava_sfx_volume: 0.5,
-            lava_sfx_max: 500.,
             block_area_color: hex_color("#E61A1A"),
             block_area_normal_color: hex_color("#E61A1A"),
             block_area_alpha: 0.25,
-            block_area_reveal: false,
-            block_area_reveal_cutouts: true,
-            block_area_reveal_outline: true,
-            block_area_reveal_alpha: 0.5,
-            block_area_draw_on_top: false,
-            block_area_ignore_skin: false,
             block_area_density: 2.5,
             block_area_spark: true,
             block_area_noise_blotch: true,

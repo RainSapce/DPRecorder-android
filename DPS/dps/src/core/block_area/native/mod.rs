@@ -320,8 +320,10 @@ pub fn block_touch_blocked(areas: &[BlockArea], next: &[NextArea], p: Vector, t:
     native || super::next::blocked(next, p, t, aspect, single_inversion)
 }
 
-pub(super) mod mask;
+mod mask;
 mod shader;
+mod simple;
+mod support;
 mod touch;
 
 use shader::{draw_disabled_zones, draw_zones_with_touches, set_simplified};
@@ -470,7 +472,6 @@ fn push_quad_zones(quads: &[([[f32; 2]; 4], f32)], zones: &mut Vec<Zone>, cover:
             invert: false,
             active: true,
             ready: false,
-            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: usize::MAX,

@@ -59,10 +59,8 @@
     "windows": [
       {
         "fullscreen": false,
-        "width": 1280,
-        "height": 720,
-        "minWidth": 640,
-        "minHeight": 360,
+        "width": 1920,
+        "height": 1080,
         "resizable": true,
         "title": "DPRecorder",
         "dragDropEnabled": true,

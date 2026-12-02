@@ -31,9 +31,6 @@ pub const LAVA: &str = "appendant.lava";
 /// 材质包：「屏幕进水」用的水面贴图与受伤音效。
 pub const WATER: &str = "appendant.water";
 
-/// 材质包：「谱面进岩浆」用的岩浆帧、灼烧音效与受伤音效。
-pub const LAVAFALL: &str = "appendant.lavafall";
-
 /// 演出包：「痉挛SP」谱面里顶替正中判定线的几张插画。
 pub const SPAS: &str = "appendant.spas";
 
@@ -69,9 +66,6 @@ pub const LAVA_FILES: &[&str] = &["netherrock.png", "lava.gif"];
 /// 「屏幕进水」材质包的必需文件。
 pub const WATER_FILES: &[&str] = &["water.png", "hit/hit-1.mp3", "hit/hit-2.mp3"];
 
-/// 「谱面进岩浆」材质包的必需文件：岩浆帧、灼烧音效与两个受伤音效。
-pub const LAVAFALL_FILES: &[&str] = &["lava.gif", "hit/fire.mp3", "hit/hit-1.mp3", "hit/hit-2.mp3"];
-
 /// 「痉挛SP」演出包的必需文件。
 pub const SPAS_FILES: &[&str] = &["spasmodic_chan.png", "mopemope.png", "guang.png"];
 
@@ -94,10 +88,33 @@ pub const NOISE_ON_FILES: &[&str] = &["noise_on.png", "noise_on.gif"];
 pub const NOISE_OFF_FILES: &[&str] = &["noise_off.png", "noise_off.gif"];
 
 
+/// Android 上的「用户数据根目录」（Java 侧传 `getExternalFilesDir(null)`，
+/// 即 `/sdcard/Android/data/<包名>/files`），由 `QuadNative.setDataPath()` 灌进来
+/// （见 `dps-ui/src/lib.rs`）。
+///
+/// 安卓没有可写的程序目录 —— `current_exe()` 指向 `/system/bin/*` 之类的只读位置，
+/// 用它在沙箱里连建目录都会失败，所以这里单独记一份真实可写根。
+#[cfg(target_os = "android")]
+static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 登记 Android 的数据根目录（`setDataPath` 时调用一次）。重复调用无副作用。
+#[cfg(target_os = "android")]
+pub fn set_data_root(root: impl Into<PathBuf>) {
+    let _ = DATA_ROOT.set(root.into());
+}
+
 /// `appendant/` 的绝对路径。取不到程序路径时返回 `None`。
 pub fn dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join(APPENDANT_DIR))
+    // 安卓：`<files>/appendant`，由用户自己把 zip 放进去（见 android/README.md）。
+    #[cfg(target_os = "android")]
+    {
+        DATA_ROOT.get().map(|root| root.join(APPENDANT_DIR))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.parent()?.join(APPENDANT_DIR))
+    }
 }
 
 /// 在指定目录里找一个包：`<dir>/<包名>.zip` 优先，其次同名目录。
@@ -274,17 +291,6 @@ pub fn water_image() -> Option<Vec<u8>> {
 /// 「屏幕进水」的受伤音效（`hit/hit-1.mp3`、`hit/hit-2.mp3`）。缺哪个就少哪个。
 pub fn hit_sfx() -> Vec<Vec<u8>> {
     ["hit/hit-1.mp3", "hit/hit-2.mp3"].into_iter().filter_map(|path| entry(WATER, path)).collect()
-}
-
-/// 「谱面进岩浆」的岩浆帧（32×32、16 帧的 GIF）。
-pub fn lavafall_image() -> Option<Vec<u8>> {
-    entry(LAVAFALL, "lava.gif")
-}
-
-/// 「谱面进岩浆」的音效：下标 0 是灼烧音效（`hit/fire.mp3`），1、2 是受伤音效
-/// （`hit/hit-1.mp3`、`hit/hit-2.mp3`）。缺哪个就少哪个，调用方按取到的下标记事件。
-pub fn lavafall_sfx() -> Vec<Vec<u8>> {
-    ["hit/fire.mp3", "hit/hit-1.mp3", "hit/hit-2.mp3"].into_iter().filter_map(|path| entry(LAVAFALL, path)).collect()
 }
 
 /// 「岩浆噪域」没生效那一段的下界岩贴图（16×16 PNG）。

@@ -296,7 +296,8 @@ where
         let meta = event.metadata();
 
         let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        #[cfg(not(target_os = "android"))]
+        // 这个 cfg 门控是个 bug：下面 323 行的落盘日志无条件用到 `level`，
+        // 一旦真按 android 编就报 E0425。安卓端也要写日志文件，所以不门控。
         let level = match *meta.level() {
             Level::TRACE => "TRACE",
             Level::DEBUG => "DEBUG",

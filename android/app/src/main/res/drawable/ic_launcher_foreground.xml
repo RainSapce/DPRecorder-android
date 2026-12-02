@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  φ 图标（MIUIx 风格：纯黑底 + 细白线）。
+
+  画的是「φ」——一个圆加一条贯穿的竖线。全部用描边画，笔画粗细与圆角按 MIUIx 的
+  线性图标比例来（24dp 网格上约 1.7dp，端点圆角）。108dp 画布里内容收在中间
+  72dp 的安全区内，任何形状的启动器遮罩都不会切到笔画。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 圆：半径 17，圆心 (54,54) -->
+    <path
+        android:pathData="M54,37 A17,17 0 1,0 54,71 A17,17 0 1,0 54,37"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent" />
+
+    <!-- 竖线：上下各探出圆外一截，和 φ 的字形一致 -->
+    <path
+        android:pathData="M54,25 L54,83"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent" />
+</vector>

@@ -3,13 +3,67 @@ use crate::ext::{source_of_image, ScaleType};
 use anyhow::Result;
 use macroquad::prelude::*;
 use miniquad::{Texture, TextureFormat, TextureParams, TextureWrap};
-use prpr_avc::AVPixelFormat;
 use serde::Deserialize;
-use std::{cell::RefCell, io::Write};
+use std::io::Write;
 use tempfile::NamedTempFile;
 
-thread_local! {
-    static VIDEO_BUFFERS: RefCell<[Vec<u8>; 3]> = RefCell::default();
+/// 视频解码后端。
+///
+/// 桌面端由 `prpr-avc`（libavformat / libavcodec）实现，Android 端由 `video_android`
+/// （MediaCodec）实现。引擎只关心「第几秒该出哪一帧」，不关心下面用什么解。
+pub trait VideoSource: Send {
+    /// 视频总时长（秒）。
+    fn duration(&self) -> f64;
+
+    /// 画面尺寸。YUV420 下 U/V 是宽高各一半。
+    fn size(&self) -> (u32, u32);
+
+    /// 把「已经播了 `elapsed` 秒」换算成解码器自己的时间戳单位。
+    fn timestamp_of(&self, elapsed: f64) -> i64;
+
+    /// 解出 `ts_us` 附近的帧，把 Y / U / V 三个**紧凑**平面交给回调（附带该帧 pts）。
+    fn frame_at(&mut self, ts_us: i64, cb: &mut dyn FnMut(&[u8], &[u8], &[u8], i64));
+}
+
+#[cfg(target_os = "android")]
+fn open_video(path: &str) -> Result<Box<dyn VideoSource>> {
+    Ok(Box::new(super::video_android::AndroidVideo::open(path)?))
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_video(path: &str) -> Result<Box<dyn VideoSource>> {
+    let video = prpr_avc::Video::open(path, prpr_avc::AVPixelFormat::YUV420P)?;
+    Ok(Box::new(video))
+}
+
+#[cfg(not(target_os = "android"))]
+impl VideoSource for prpr_avc::Video {
+    fn duration(&self) -> f64 {
+        prpr_avc::Video::duration(self)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let f = self.stream_format();
+        (f.width as u32, f.height as u32)
+    }
+
+    fn timestamp_of(&self, elapsed: f64) -> i64 {
+        self.elapsed_to_timestamp(elapsed)
+    }
+
+    fn frame_at(&mut self, ts_us: i64, cb: &mut dyn FnMut(&[u8], &[u8], &[u8], i64)) {
+        self.seek(ts_us);
+        self.with_frame(|frame, pts| {
+            // libav 的每行长度带对齐填充，`get_data` 会按行裁成紧凑数据。
+            let mut y = Vec::new();
+            let mut u = Vec::new();
+            let mut v = Vec::new();
+            frame.get_data(0, &mut y);
+            frame.get_data_half(1, &mut u);
+            frame.get_data_half(2, &mut v);
+            cb(&y, &u, &v, pts);
+        });
+    }
 }
 
 fn f32_one() -> f32 {
@@ -37,7 +91,7 @@ pub struct VideoAttach {
 }
 
 pub struct Video {
-    video: prpr_avc::Video,
+    video: Box<dyn VideoSource>,
     pub video_file: NamedTempFile,
 
     material: Material,
@@ -71,11 +125,9 @@ impl Video {
         let mut video_file = NamedTempFile::new()?;
         video_file.write_all(&data)?;
         drop(data);
-        let video = prpr_avc::Video::open(video_file.path().as_os_str().to_str().unwrap(), AVPixelFormat::YUV420P)?;
+        let video = open_video(video_file.path().as_os_str().to_str().unwrap())?;
         let duration = video.duration();
-        let format = video.stream_format();
-        let w = format.width as u32;
-        let h = format.height as u32;
+        let (w, h) = video.size();
 
         let material = load_material(
             shader::VERTEX,
@@ -121,31 +173,26 @@ impl Video {
         }
         self.alpha.set_time(t);
         self.dim.set_time(t);
-        self.video.seek(self.video.elapsed_to_timestamp(t - self.start_time));
 
-        self.video.with_frame(|frame, pts| {
-            if self.last_pts == pts {
+        // 三个纹理句柄是 `Copy`，先取出来，避免在闭包里同时可变借用 `self.video`。
+        let tex_y = self.tex_y;
+        let tex_u = self.tex_u;
+        let tex_v = self.tex_v;
+        let ts = self.video.timestamp_of(t - self.start_time);
+        let mut last = self.last_pts;
+
+        self.video.frame_at(ts, &mut |y, u, v, pts| {
+            // 同一个 pts 不重复上传：画面静止时省下三次 texture upload。
+            if last == pts || pts < 0 {
                 return;
             }
-            self.last_pts = pts;
-            if pts == -1 {
-                return;
-            }
-
-            VIDEO_BUFFERS.with_borrow_mut(|buf| {
-                buf[0].clear();
-                buf[1].clear();
-                buf[2].clear();
-                frame.get_data(0, &mut buf[0]);
-                frame.get_data_half(1, &mut buf[1]);
-                frame.get_data_half(2, &mut buf[2]);
-
-                let ctx = unsafe { get_internal_gl() }.quad_context;
-                self.tex_y.raw_miniquad_texture_handle().update(ctx, &buf[0]);
-                self.tex_u.raw_miniquad_texture_handle().update(ctx, &buf[1]);
-                self.tex_v.raw_miniquad_texture_handle().update(ctx, &buf[2]);
-            });
+            last = pts;
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            tex_y.raw_miniquad_texture_handle().update(ctx, y);
+            tex_u.raw_miniquad_texture_handle().update(ctx, u);
+            tex_v.raw_miniquad_texture_handle().update(ctx, v);
         });
+        self.last_pts = last;
 
         Ok(())
     }
@@ -224,8 +271,8 @@ impl Video {
     }
 
     pub fn reset(&mut self) -> Result<()> {
+        // 只需要让下一帧重新上传：后端自己按时间戳定位，不必显式 seek 到 0。
         self.last_pts = -1;
-        self.video.seek(0);
         Ok(())
     }
 }
