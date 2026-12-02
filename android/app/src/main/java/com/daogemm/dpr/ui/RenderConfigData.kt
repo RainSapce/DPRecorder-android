@@ -287,6 +287,8 @@ object RenderConfigData {
     val values: LinkedHashMap<String, Any> = LinkedHashMap()
 
     private val colorKeys: Set<String> = allFields.filter { it.type is FieldType.Color }.map { it.key }.toSet()
+    /** 这三个在引擎里是 `#RRGGBB` 字符串，不是 rgb 数组，不能套 hexToRgb。 */
+    private val stringColorKeys = setOf("notecolor", "hitcolor", "linecolor")
 
     init {
         reset()
@@ -316,6 +318,26 @@ object RenderConfigData {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_VALUES, obj.toString()).apply()
     }
 
+    /**
+     * 设置页改了与渲染面板重叠的字段时，把值同步进来。
+     *
+     * 这些键在 [toEngineJson] 里会被渲染面板的值覆盖，如果不同步，设置页改了也白改。
+     * 只动重叠项，渲染页其它上百个参数原样保留。
+     */
+    fun applySettings(
+        musicVolume: Float,
+        sfxVolume: Float,
+        offsetMs: Float,
+        speed: Float,
+        showJudgeRange: Boolean,
+    ) {
+        values["volumeMusic"] = musicVolume.toDouble()
+        values["volumeSfx"] = sfxVolume.toDouble()
+        values["offsetMs"] = offsetMs.toDouble()
+        values["speed"] = speed.toString()
+        values["renderJudgeRange"] = showJudgeRange
+    }
+
     fun get(key: String): Any = values[key] ?: allFields.first { it.key == key }.default
 
     fun set(key: String, value: Any) {
@@ -327,7 +349,10 @@ object RenderConfigData {
         val out = JSONObject(base.toString())
         fun put(key: String, value: Any) {
             if (key in uiOnlyKeys) return
-            out.put(key, if (key in colorKeys) hexToRgb(value as? String) else value)
+            out.put(
+                key,
+                if (key in colorKeys && key !in stringColorKeys) hexToRgb(value as? String) else value,
+            )
         }
         values.forEach { (k, v) -> put(k, v) }
 
@@ -393,7 +418,21 @@ object RenderConfigData {
         out.put("renderUiDifficulty", values["renderUiDifficulty"] != false)
         out.put("renderUiLevel", values["renderUiLevel"] != false)
         out.put("renderUiBar", values["renderUiBar"] != false)
-        out.put("autoplay", values["autoplay"] == true)
+        // 渲染面板没有 autoplay 开关，这里不能拿 null 当 false 覆盖设置页的值。
+        // 导出场景由 exportEngineJson() 显式置 true。
+        if (values.containsKey("autoplay")) out.put("autoplay", values["autoplay"] == true)
+        // `speed` 在 UI 里是下拉字符串，引擎 `Config.speed` 是 f32。直接把字符串写进
+        // JSON 会让 serde 解析整份配置失败，引擎回落默认值 —— 表现为「设置页所有开关
+        // 都没用」。这里统一转成数字。
+        val speedRaw = values["speed"]?.toString() ?: base.optString("speed", "1.0")
+        out.put("speed", speedRaw.toDoubleOrNull() ?: base.optDouble("speed", 1.0))
+        // 引擎的 `resPackPath: Option<String>` 只有 null 才走内置皮肤。UI 上「[默认]」
+        // 必须翻译成 JSON null，否则会去找一个叫「[默认]」的目录，谱面直接加载失败。
+        val respack = values["resPackPath"]?.toString()?.trim().orEmpty()
+        out.put(
+            "resPackPath",
+            if (respack.isEmpty() || respack == "[默认]" || respack == "默认") JSONObject.NULL else respack,
+        )
         return out.toString()
     }
 
@@ -437,7 +476,8 @@ object RenderConfigData {
         "challengeColor", "dynamicBitrateControl", "offsetMs", "scoreTotal",
         "fileNameFormat", "aspectWidth", "aspectHeight", "endingLength",
         "previewStart", "previewEnd", "playStartTime", "playEndTime",
-        "customDifficulty", "judgeRangeTransition", "simplifiedBlockArea", "aggressiveChart",
+        // 下面四个其实是引擎 Config 的真字段，之前误列成 UI-only 导致开关无效。
+        "customDifficulty",
     )
 
     private fun hexToRgb(s: String?): JSONArray {

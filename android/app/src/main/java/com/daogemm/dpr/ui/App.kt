@@ -51,6 +51,8 @@ class PlaySession {
     var state by mutableStateOf(PlayState())
     var time by mutableStateOf(0f)
     var failed by mutableStateOf<String?>(null)
+    /** 这次进谱面是「预览」还是「游玩」，决定要不要显示预览统计。 */
+    var preview by mutableStateOf(false)
 
     fun reset() {
         loading = false
@@ -59,6 +61,7 @@ class PlaySession {
         state = PlayState()
         time = 0f
         failed = null
+        preview = false
     }
 }
 
@@ -166,6 +169,7 @@ fun App(activity: MainActivity, repo: ChartRepository) {
                             renderEntry?.let { entry ->
                                 session.reset()
                                 session.loading = true
+                                session.preview = true
                                 val ps = RenderConfigData.parseTime("previewStart")
                                 val pe = RenderConfigData.parseTime("previewEnd")
                                 NativeEngine.loadChart(

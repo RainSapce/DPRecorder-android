@@ -13,22 +13,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.chart.ChartEntry
+import com.daogemm.dpr.settings.GameSettings
+import java.util.Locale
 
 /**
  * 游玩页。
  *
- * **这里只负责装载期间的遮罩**：分数、连击、曲名、难度、进度条、暂停小按钮全部由引擎
- * 自己画（`renderUi*` 打开），那才是这个游戏的原版界面。Compose 再叠一套 HUD 会两层重影，
- * 位置与字号也不可能和判定动画对齐。
- *
- * 唯一的约束：遮罩消失后这一层不能剩下任何「吃触摸」的组件，否则引擎的判定
- * （包括左上角的暂停按钮）就收不到手指了。
+ * **分数、连击、曲名、难度、进度条、暂停小按钮全部由引擎自己画**（`renderUi*` 打开），
+ * Compose 这层只在装载期间显示遮罩；装载完如果开了「显示帧率 / 预览统计」，再叠一层
+ * 不吃触摸的文本（没有 background、没有 clickable），不会挡住引擎的判定。
  */
 @Composable
 fun PlayScreen(
@@ -36,8 +43,65 @@ fun PlayScreen(
     session: PlaySession,
     onBack: () -> Unit,
 ) {
-    if (session.started) return
+    val context = LocalContext.current
+    val settings = GameSettings.load(context)
 
+    if (!session.started) {
+        LoadingOverlay(entry, session, onBack)
+        return
+    }
+
+    val showFps = settings.showFps
+    val showStats = settings.printPreviewStats && session.preview
+    if (!showFps && !showStats) return
+
+    var fps by remember { mutableStateOf(0f) }
+    LaunchedEffect(showFps || showStats) {
+        if (!showFps && !showStats) return@LaunchedEffect
+        var last = 0L
+        var frames = 0
+        while (true) {
+            val now = withFrameMillis { it }
+            if (last == 0L) last = now
+            frames++
+            if (now - last >= 1000L) {
+                fps = frames * 1000f / (now - last)
+                last = now
+                frames = 0
+            }
+        }
+    }
+
+    // 透明容器：Text 本身不消费触摸事件，引擎的 tap/hold/flick 照常收到。
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(start = 12.dp, top = 40.dp)) {
+            if (showFps) {
+                Text(
+                    "FPS ${fps.toInt()}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                )
+            }
+            if (showStats) {
+                val s = session.state
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    String.format(Locale.US, "时间 %.1fs · 连击 %d · 分数 %d", session.time, s.combo, s.score),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                )
+                Text(
+                    "P ${s.perfect}  G ${s.good}  B ${s.bad}  M ${s.miss}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingOverlay(entry: ChartEntry, session: PlaySession, onBack: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()

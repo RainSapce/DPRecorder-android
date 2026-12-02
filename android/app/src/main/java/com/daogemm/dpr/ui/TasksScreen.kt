@@ -28,12 +28,14 @@ import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.engine.ExportQueue
 import com.daogemm.dpr.engine.ExportStatus
 import com.daogemm.dpr.engine.ExportTask
+import com.daogemm.dpr.settings.GameSettings
 
 /** 任务页：队列、进度、历史、重试 / 取消 / 打开成品。 */
 @Composable
 fun TasksScreen(queue: ExportQueue, onTab: (String) -> Unit, onBatch: () -> Unit) {
     val context = LocalContext.current
     val tasks = queue.tasks.reversed()
+    val stripWidth = GameSettings.load(context).stripWidth.coerceIn(15, 100)
 
     fun open(task: ExportTask) {
         if (task.outputUri.isBlank()) return
@@ -91,7 +93,7 @@ fun TasksScreen(queue: ExportQueue, onTab: (String) -> Unit, onBatch: () -> Unit
                     }
                 }
             } else {
-                tasks.forEach { task -> TaskCard(task, queue, ::open) }
+                tasks.forEach { task -> TaskCard(task, queue, ::open, stripWidth) }
             }
         }
 
@@ -119,7 +121,12 @@ private fun RowScope.Stat(label: String, value: Int) {
 }
 
 @Composable
-private fun TaskCard(task: ExportTask, queue: ExportQueue, onOpen: (ExportTask) -> Unit) {
+private fun TaskCard(
+    task: ExportTask,
+    queue: ExportQueue,
+    onOpen: (ExportTask) -> Unit,
+    stripWidth: Int,
+) {
     val (label, color) = when (task.status) {
         ExportStatus.QUEUED -> "排队中" to Phi.TextCaption
         ExportStatus.LOADING -> "装载中" to Phi.Accent
@@ -149,7 +156,7 @@ private fun TaskCard(task: ExportTask, queue: ExportQueue, onOpen: (ExportTask) 
         )
         if (task.status == ExportStatus.RUNNING || task.status == ExportStatus.LOADING) {
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(progress = { pct }, modifier = Modifier.width(stripWidth.dp))
             Text(
                 if (task.total > 0) "${task.frame}/${task.total} 帧" else "准备中…",
                 color = Phi.TextCaption,

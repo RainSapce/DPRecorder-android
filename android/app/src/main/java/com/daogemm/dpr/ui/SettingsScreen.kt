@@ -48,6 +48,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
     fun update(block: (GameSettings) -> GameSettings) {
         s = block(s)
         GameSettings.save(context, s)
+        (context as? com.daogemm.dpr.MainActivity)?.applyPreviewFullscreen()
     }
 
     fun openUrl(url: String) {
@@ -81,6 +82,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 TextButton(onClick = {
                     GameSettings.reset(context)
                     s = GameSettings.load(context)
+                    (context as? com.daogemm.dpr.MainActivity)?.applyPreviewFullscreen()
                     confirmReset = false
                 }) { Text("重置") }
             },

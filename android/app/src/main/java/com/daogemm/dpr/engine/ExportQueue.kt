@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.daogemm.dpr.MainActivity
 import com.daogemm.dpr.chart.ChartEntry
+import com.daogemm.dpr.settings.GameSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -182,9 +183,15 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         tasks[i] = task.copy(status = ExportStatus.RUNNING, outputUri = uri.toString())
         activeId = id
         save()
+        val settings = GameSettings.load(context)
+        val codecName = when (task.spec.mime) {
+            android.media.MediaFormat.MIMETYPE_VIDEO_HEVC -> settings.encoderHevc
+            android.media.MediaFormat.MIMETYPE_VIDEO_AVC -> settings.encoderAvc
+            else -> ""
+        }
         activity.beginExport(
             task.spec.width, task.spec.height, task.spec.fps, durationSec, pfd,
-            task.spec.mime, task.spec.quality,
+            task.spec.mime, task.spec.quality, codecName,
         )
     }
 

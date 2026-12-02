@@ -47,11 +47,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.chart.ChartRepository
+import com.daogemm.dpr.settings.GameSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +74,7 @@ fun ChartListScreen(
     var importing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val expanded = GameSettings.load(LocalContext.current).listExpand
 
     suspend fun refresh() {
         loading = true
@@ -167,6 +170,7 @@ fun ChartListScreen(
                             } else onPick(entry)
                         },
                         onExport = { onExport(entry) },
+                        expanded = expanded,
                     )
                 }
             }
@@ -199,6 +203,7 @@ private fun ChartRow(
     onExport: () -> Unit,
     multiSelect: Boolean = false,
     checked: Boolean = false,
+    expanded: Boolean = true,
 ) {
     val bitmap by produceState<android.graphics.Bitmap?>(null, entry.path) {
         value = withContext(Dispatchers.IO) { repo.loadIllustration(entry, 256) }
@@ -259,7 +264,7 @@ private fun ChartRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                if (entry.charter.isNotBlank()) {
+                if (expanded && entry.charter.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "谱师 ${entry.charter}",

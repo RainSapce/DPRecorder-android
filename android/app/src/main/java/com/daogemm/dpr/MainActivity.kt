@@ -16,6 +16,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.daogemm.dpr.chart.ChartRepository
 import com.daogemm.dpr.engine.EngineEvents
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.settings.GameSettings
 import com.daogemm.dpr.ui.App
 import com.daogemm.dpr.ui.AppTheme
 import quad_native.QuadNative
@@ -40,7 +41,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
-        hideSystemBars()
+        applyPreviewFullscreen()
 
         // 0) JNI 上下文：ndk-context（VM + Activity 全局引用）与 rustls 的证书校验器都在这步
         //    初始化，`setDataPath` 内部就会用到，必须先于其他 native 调用。
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        hideSystemBars()
+        applyPreviewFullscreen()
         QuadNative.activityOnResume()
         QuadNative.libActivityOnResume()
         sensorManager?.let { sm ->
@@ -95,7 +96,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) applyPreviewFullscreen()
         QuadNative.libActivityOnWindowFocusChanged(hasFocus)
     }
 
@@ -118,6 +119,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+
+    private fun showSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    /** 设置页「预览全屏」：关掉后显示系统栏，开着则隐藏。设置页改完立即调用。 */
+    fun applyPreviewFullscreen() {
+        if (GameSettings.load(this).previewFullscreen) hideSystemBars() else showSystemBars()
     }
 
     // ------------------------------------------------------------------
@@ -176,8 +186,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     fun beginExport(
         width: Int, height: Int, fps: Int, durationSec: Float,
         pfd: android.os.ParcelFileDescriptor, mime: String, quality: Int,
+        codecName: String = "",
     ) {
-        val enc = com.daogemm.dpr.engine.VideoEncoder(width, height, fps, pfd.fileDescriptor, mime, quality)
+        val enc = com.daogemm.dpr.engine.VideoEncoder(width, height, fps, pfd.fileDescriptor, mime, quality, codecName)
         enc.start()
         videoEncoder = enc
         com.daogemm.dpr.engine.NativeEngine.startExport(width, height, fps.toFloat(), durationSec)
@@ -194,7 +205,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
      */
     @Suppress("unused")
     fun setFullScreen(fullscreen: Boolean) {
-        if (fullscreen) hideSystemBars()
+        if (fullscreen) hideSystemBars() else showSystemBars()
     }
 
     // ------------------------------------------------------------------

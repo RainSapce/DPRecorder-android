@@ -1,6 +1,7 @@
 package com.daogemm.dpr.settings
 
 import android.content.Context
+import com.daogemm.dpr.ui.RenderConfigData
 import org.json.JSONObject
 
 /**
@@ -85,6 +86,16 @@ data class GameSettings(
         }
 
         fun save(context: Context, s: GameSettings) {
+            savePrefs(context, s)
+            // 音量 / 速度 / 判定范围 / 偏移这几项在渲染面板里也有，且渲染面板的值会
+            // 覆盖引擎 JSON。设置页改完必须同步过去，否则「开关动了但没用」。
+            RenderConfigData.applySettings(
+                s.musicVolume, s.sfxVolume, s.offsetMs, s.speed, s.showJudgeRange,
+            )
+            RenderConfigData.save(context)
+        }
+
+        private fun savePrefs(context: Context, s: GameSettings) {
             context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().apply {
                 putFloat("musicVolume", s.musicVolume)
                 putFloat("sfxVolume", s.sfxVolume)
@@ -109,8 +120,30 @@ data class GameSettings(
             }
         }
 
+        /** 渲染面板改了重叠字段时反写设置页，保证两页永远一致（最后改的一方生效）。 */
+        fun applyFromRender(context: Context) {
+            val cur = load(context)
+            fun num(key: String, fallback: Float) =
+                RenderConfigData.get(key).toString().toFloatOrNull() ?: fallback
+            savePrefs(
+                context,
+                cur.copy(
+                    musicVolume = num("volumeMusic", cur.musicVolume),
+                    sfxVolume = num("volumeSfx", cur.sfxVolume),
+                    offsetMs = num("offsetMs", cur.offsetMs),
+                    speed = num("speed", cur.speed),
+                    showJudgeRange = RenderConfigData.get("renderJudgeRange").toString() == "true",
+                ),
+            )
+        }
+
         fun reset(context: Context) {
             context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
+            val d = GameSettings()
+            RenderConfigData.applySettings(
+                d.musicVolume, d.sfxVolume, d.offsetMs, d.speed, d.showJudgeRange,
+            )
+            RenderConfigData.save(context)
         }
     }
 }

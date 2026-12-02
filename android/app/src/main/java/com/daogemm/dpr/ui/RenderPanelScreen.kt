@@ -35,11 +35,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daogemm.dpr.settings.GameSettings
 import kotlinx.coroutines.launch
 
 /**
@@ -273,10 +275,16 @@ private fun FieldRow(field: FieldDef) {
 
 @Composable
 private fun FieldControl(field: FieldDef) {
+    val context = LocalContext.current
     var value by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
     fun commit(v: Any) {
         value = v.toString()
         RenderConfigData.set(field.key, v)
+        RenderConfigData.save(context)
+        // 与设置页重叠的几项反写过去，避免两页显示不一致。
+        if (field.key in setOf("volumeMusic", "volumeSfx", "offsetMs", "speed", "renderJudgeRange")) {
+            GameSettings.applyFromRender(context)
+        }
     }
     when (val type = field.type) {
         FieldType.Switch -> {

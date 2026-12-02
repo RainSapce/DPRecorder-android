@@ -20,6 +20,8 @@ class VideoEncoder(
     private val outputFd: java.io.FileDescriptor,
     private val mime: String = MediaFormat.MIMETYPE_VIDEO_AVC,
     private val quality: Int = 28,
+    /** 设置页里手动指定的编码器名称；留空则按 mime 自动选择。 */
+    private val codecName: String = "",
 ) {
     companion object {
         private const val TAG = "VideoEncoder"
@@ -51,7 +53,12 @@ class VideoEncoder(
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        encoder = MediaCodec.createEncoderByType(mime).apply {
+        val codec = if (codecName.isNotBlank()) {
+            runCatching { MediaCodec.createByCodecName(codecName) }
+                .onFailure { Log.w(TAG, "指定编码器 $codecName 不可用，改用系统默认", it) }
+                .getOrNull()
+        } else null
+        encoder = (codec ?: MediaCodec.createEncoderByType(mime)).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             start()
         }
