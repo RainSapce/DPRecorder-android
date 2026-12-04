@@ -47,11 +47,10 @@ object RenderConfigData {
     /** 配置结构版本：2 = 清掉早期调试留下的 6 秒结束时间。 */
     private const val KEY_SCHEMA = "schema"
 
-    private val resolutions = listOf(
-        "1280x720", "1920x1080", "1620x1080", "1440x1080",
-        "2560x1440", "2844x1600", "2388x1668", "3840x2160",
-        "640x360", "854x480",
-    ).distinct()
+    // 定位为纯 1080P60 自动渲染工具：其余档位不再出现在渲染页 / 导出弹窗。
+    // 这两个键仍保留在配置里（隐藏槽位），供批量页与导出规格读取固定值。
+    private val resolutions = listOf("1920x1080")
+    private val fpsOptions = listOf("60")
     private val antiAliasingOptions = listOf("关", "FXAA (快速近似)", "2x多重采样", "4x多重采样", "8x多重采样", "16x多重采样")
     private val encoderOptions = listOf("兼容 - AVC/H.264", "高压缩 - HEVC/H.265", "快速 - MPEG4 (不推荐)")
     private val challengeColors = listOf("白", "绿", "蓝", "红", "金", "彩")
@@ -73,8 +72,6 @@ object RenderConfigData {
             FieldDef.sw("aggressiveParticle", "粒子激进优化"),
             FieldDef.sw("forceAspectRatio", "强制宽高比", true),
             FieldDef.sw("foldAnimation", "折叠式入场", true),
-            FieldDef.opt("resolution", "分辨率", resolutions, "1920x1080"),
-            FieldDef.opt("fps", "FPS", listOf("30", "60", "120", "144"), "60"),
             FieldDef.opt("antiAliasing", "抗锯齿", antiAliasingOptions, "8x多重采样"),
             FieldDef.opt("encoder", "编码器", encoderOptions, "兼容 - AVC/H.264"),
             FieldDef.opt("quality", "质量参数", listOf("24", "28", "35", "40"), "28"),
@@ -283,7 +280,17 @@ object RenderConfigData {
         )),
     )
 
-    val allFields: List<FieldDef> = renderSections.flatMap { it.fields } + chartInfoFields + chartSections.flatMap { it.fields }
+    /**
+     * 不再展示在 UI 上，但批量页 / 导出规格仍要读的固定槽位。
+     * 放进 [allFields] 是为了让 [get] 与 [toEngineJson] 的正常路径不用特判。
+     */
+    private val fixedFields = listOf(
+        FieldDef.opt("resolution", "分辨率", resolutions, "1920x1080"),
+        FieldDef.opt("fps", "FPS", fpsOptions, "60"),
+    )
+
+    val allFields: List<FieldDef> =
+        renderSections.flatMap { it.fields } + chartInfoFields + chartSections.flatMap { it.fields } + fixedFields
 
     /** 键 → 字段定义。toEngineJson 用它把输入框里可能残留的字符串强制转回引擎要的类型。 */
     private val fieldByKey: Map<String, FieldDef> = allFields.associateBy { it.key }
@@ -316,6 +323,9 @@ object RenderConfigData {
                 if (values.containsKey(k)) values[k] = obj.get(k)
             }
         }
+        // 老配置里可能存着 4K/120fps 等已移除的档位；隐藏槽位一律回到固定值。
+        values["resolution"] = "1920x1080"
+        values["fps"] = "60"
         // v3 迁移：早期调试时把「渲染结束时间」写成了 6 秒并持久化了，导致导出只有 6 秒。
         //
         // v2 那次只把内存里的值清了、却顺手把 schema 标成了 2，JSON 里的 6 还留在盘上；

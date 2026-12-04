@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,25 +96,13 @@ fun ExportDialog(
         return
     }
 
-    // ── 参数页：默认值取自渲染面板，和上游「渲染」页共用一个配置源 ──
-    val resRaw = remember { mutableStateOf(RenderConfigData.get("resolution").toString()) }
-    val fps = remember { mutableIntStateOf(RenderConfigData.get("fps").toString().toIntOrNull() ?: 60) }
-    val resolutions = remember {
-        listOf(
-            "640x360" to "360P", "854x480" to "480P", "1280x720" to "720P",
-            "1920x1080" to "1080P", "2560x1440" to "2K", "3840x2160" to "4K",
-        )
-    }
-    val fpsOptions = listOf(24, 30, 60, 120, 144)
-    val currentLabel = resolutions.firstOrNull { it.first == resRaw.value }?.second
-        ?: resRaw.value
+    // ── 参数页：定位为纯 1080P60 自动渲染，分辨率 / 帧率不再给选项 ──
+    // 编码器与质量参数仍从渲染面板读取，这两项固定写死。
+    val exportWidth = 1920
+    val exportHeight = 1080
+    val exportFps = 60
 
-    fun spec(): ExportSpec {
-        val parts = resRaw.value.split("x", "X", "×")
-        val w = parts.getOrNull(0)?.toIntOrNull() ?: 1920
-        val h = parts.getOrNull(1)?.toIntOrNull() ?: 1080
-        return RenderConfigData.exportSpec(w, h, fps.intValue)
-    }
+    fun spec(): ExportSpec = RenderConfigData.exportSpec(exportWidth, exportHeight, exportFps)
 
     PhiDialog(
         title = "导出视频",
@@ -135,32 +121,9 @@ fun ExportDialog(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(3.dp))
-        PhiDialogLine("${chartLevelText(entry)} · ${currentLabel} · ${fps.intValue}fps")
+        PhiDialogLine("${chartLevelText(entry)} · 1080P · 60fps")
         Spacer(Modifier.height(16.dp))
-
-        PhiDialogLabel("分辨率")
-        Spacer(Modifier.height(6.dp))
-        // 六档排两行，每行三格：一行六格在手机宽度下每格不足 50dp，字会挤掉。
-        PhiSegmented(
-            options = resolutions.take(3).map { it.second },
-            selected = currentLabel,
-            onSelect = { label -> resolutions.firstOrNull { it.second == label }?.let { resRaw.value = it.first } },
-        )
-        Spacer(Modifier.height(4.dp))
-        PhiSegmented(
-            options = resolutions.drop(3).map { it.second },
-            selected = currentLabel,
-            onSelect = { label -> resolutions.firstOrNull { it.second == label }?.let { resRaw.value = it.first } },
-        )
-
-        Spacer(Modifier.height(14.dp))
-        PhiDialogLabel("帧率")
-        Spacer(Modifier.height(6.dp))
-        PhiSegmented(
-            options = fpsOptions.map { "$it" },
-            selected = fps.intValue.toString(),
-            onSelect = { fps.intValue = it.toIntOrNull() ?: 60 },
-        )
+        PhiDialogLine("固定输出：1920 × 1080 · 60 fps")
 
         if (queue.running) {
             Spacer(Modifier.height(12.dp))

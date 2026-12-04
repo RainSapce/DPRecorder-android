@@ -338,10 +338,12 @@ private fun ChartHeader(entry: ChartEntry?, onPick: () -> Unit, offsets: Mutable
             Modifier
                 .fillMaxSize()
                 .background(
+                    // 对齐桌面端 ChartHero 的 scrim：左侧仍压暗保证文字可读，
+                    // 但中段/右侧明显放开，曲绘本身的亮度要透出来（之前右侧 40% 遮罩太暗）。
                     Brush.horizontalGradient(
-                        0f to Color(0xE0141416),
-                        0.42f to Color(0xC0141416),
-                        1f to Color(0x66141416),
+                        0f to Color(0xD9141416),
+                        0.42f to Color(0x7A141416),
+                        1f to Color.Transparent,
                     ),
                 ),
         )
@@ -418,7 +420,7 @@ private fun ChartBackdrop(path: String?) {
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
-            alpha = 0.95f,
+            alpha = 1f,
         )
     }
 }

@@ -39,15 +39,15 @@ fun BatchScreen(
     onConfig: () -> Unit,
     onTab: (String) -> Unit,
 ) {
-    val res = RenderConfigData.get("resolution").toString()
-    val fps = RenderConfigData.get("fps").toString()
+    // 批量导出同样固定 1080P60；编码器与质量参数仍取自渲染页。
+    val w = 1920
+    val h = 1080
+    val f = 60
+    val res = "1920x1080"
+    val fps = "60"
     val encoder = RenderConfigData.get("encoder").toString()
     val quality = RenderConfigData.get("quality").toString()
     val format = RenderConfigData.get("fileNameFormat").toString()
-    val parts = res.split("x", "X", "×")
-    val w = parts.getOrNull(0)?.toIntOrNull() ?: 1920
-    val h = parts.getOrNull(1)?.toIntOrNull() ?: 1080
-    val f = fps.toIntOrNull() ?: 60
 
     Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
         DprTopBarTabs(Part.of("批量"), onTab)
@@ -61,7 +61,7 @@ fun BatchScreen(
         ) {
             Text("批量渲染", color = Phi.Text, fontSize = 19.sp)
 
-            DprGroup("输出参数（取自「渲染」页）") {
+            DprGroup("输出参数（固定 1080P60）") {
                 SummaryRow("分辨率", res)
                 SummaryRow("帧率", "$fps FPS")
                 SummaryRow("编码器", encoder)

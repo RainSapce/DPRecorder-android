@@ -378,8 +378,11 @@ async fn load_offline(
 
     let mut fs = fs_from_file(std::path::Path::new(&path)).with_context(|| format!("打开谱面失败: {path}"))?;
     stage("fs opened");
-    let info = load_info(fs.as_mut()).await.context("读取谱面信息失败")?;
+    let mut info = load_info(fs.as_mut()).await.context("读取谱面信息失败")?;
     stage(&format!("info ok: music={} illustration={}", info.music, info.illustration));
+    // 导出成片的谱面背景要和桌面原版一样亮：不再叠「背景暗淡」那层黑。
+    // 只改离线导出这一条路径，预览 / 游玩仍按用户配置走。
+    info.background_dim = 0.0;
     report(format!(
         r#"{{"type":"loaded","name":{},"charter":{},"difficulty":{},"level":{}}}"#,
         json_str(&info.name),
@@ -389,6 +392,8 @@ async fn load_offline(
     ));
 
     let mut config = config.unwrap_or_default();
+    // 同上：关掉 `draw_background` 里那层 0.5 黑色压暗，成片背景保持原图亮度。
+    config.render_bg_dim = false;
     // `autoplay` 这类兼容字段要在这里折成 `Mods` 位（桌面端是 `dps-ui` 的
     // `GamesData::init` 干的）。少了这一步，`autoplay: true` 只是个没人读的字段。
     config.init();
