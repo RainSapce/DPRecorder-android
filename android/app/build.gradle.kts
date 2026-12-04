@@ -20,13 +20,19 @@ android {
     defaultConfig {
         applicationId = "com.daogemm.dpr"
         minSdk = 26
-        targetSdk = 36
+        // 28，不是最新：**噪域播放器要起 ffmpeg 子进程**，而 targetSdk 29 起系统禁止
+        // 应用 exec 自己私有目录里的文件（W^X）。降到 28 才能把 ffmpeg 解到 filesDir
+        // 直接执行。这个包是自用/侧载，不走 Play（Play 会要求 34+）。
+        targetSdk = 28
         versionCode = 1
         versionName = "1.2.8"
 
-        // 引擎侧的 NDK 工具链与（阶段 2 完成前的）FFmpeg 静态库都只按 aarch64 准备。
+        // 引擎侧现在是纯 Rust（视频走 MediaCodec、音频走 symphonia），没有预编译的
+        // 第三方 .a 需要对齐 ABI，所以 64 位和 32 位都能出包。
+        // 手上那台测试机 `7T641_S75E` 只报了 `armeabi-v7a,armeabi`（SDK 33、32 位 ROM），
+        // 只打 arm64 会 INSTALL_FAILED_NO_MATCHING_ABIS，所以两个都留着。
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -76,6 +82,13 @@ android {
             useLegacyPackaging = false
         }
     }
+
+    // 侧载包，不走 Play 分发：targetSdk 28 会被 lint 的 ExpiredTargetSdkVersion
+    // 当成致命错误拦下（「Play 要求 33+」）。那条规则在这里不适用，关掉 release 的 lint。
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 dependencies {
@@ -83,6 +96,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // 编窗口：主界面（1/4）+ 编辑器（3/4）两个 Activity 并排。
+    // 走的是 Activity Embedding —— API 33+ 由系统做，低版本由 AndroidX 在应用进程内模拟，
+    // 所以 minSdk 26 不用降级、也不用开系统分屏（电视上系统分屏基本不可用）。
+    implementation("androidx.window:window:1.3.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2025.01.00")
     implementation(composeBom)

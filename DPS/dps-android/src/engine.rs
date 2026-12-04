@@ -4,11 +4,19 @@
 //!   1. 初始化资源根与字体；
 //!   2. 按 Kotlin 侧投递的命令装载 / 重载谱面；
 //!   3. 每帧 `update` + `render`，并把运行状态回报给 Kotlin；
-//!   4. 把引擎自己那套「结算页 / 重试页」拦下来 —— 结算界面改由 Compose 画。
+//!   4. 把引擎的场景栈交给 DPS 自己的 `LoadingScene` / `GameScene` / `EndingScene`。
 //!
-//! 结构上刻意照着 `dps/src/bin/wasm_player.rs` 来：那是上游自带的极简宿主，
-//! 只挂一个 `GameScene`，不经过 `dps-ui` 的场景栈。区别在于输入来自 JNI 命令队列
-//! 而不是浏览器 JS，时间源用真实时钟而不是页面虚拟时钟。
+//! 加载页与结算页**直接用上游 `dps/src/scene/` 里的那几个场景**，一帧都不重画：
+//! 栈底放一个空的 `HostRoot`（对应桌面端的选歌页），上面依次压
+//! `LoadingScene` →（`Replace`）`GameScene` →（`Overlay`）`EndingScene`，
+//! 所以「加载页出场 / 甩出」「结算页的分段入场」「重试弹回谱面」「继续回到栈底」
+//! 全是引擎自己的节奏。
+//!
+//! 只有**离线导出**走另一条路（`Cmd::Load { native_ui: false }`）：那时不需要任何界面，
+//! 直接把 `GameScene` 包进 `EngineScene` 单层栈，逐帧渲进离屏 FBO。
+//!
+//! 结构上照着 `dps/src/bin/wasm_player.rs` 来：不经过 `dps-ui` 的场景栈，
+//! 区别在于输入来自 JNI 命令队列而不是浏览器 JS，时间源用真实时钟而不是页面虚拟时钟。
 
 use anyhow::{Context, Result};
 use dps::{
@@ -54,12 +62,17 @@ pub enum Cmd {
         config: Option<Config>,
         /// 练习区间（秒），`None` 表示按谱面自带的试听区间。
         range: Option<(f64, Option<f64>)>,
+        /// `true` = 交互游玩：走原版 `LoadingScene` → `GameScene` → `EndingScene`；
+        /// `false` = 离线导出：只要 `GameScene`，由宿主逐帧渲。
+        native_ui: bool,
     },
     /// 卸载当前谱面，回到「空场景」。
     Unload,
     Seek(f64),
     Pause,
     Resume,
+    /// 宿主的静默冻结（加载页退场期间）：不弹暂停界面，只停时间轴与音乐。
+    Hold(bool),
     /// 从头再来（不清分数以外的引擎状态，等价于 `enter`）。
     Restart,
     SetVolume(f32, f32),
@@ -70,6 +83,8 @@ pub enum Cmd {
         fps: f64,
         /// 谱面总时长（秒），用来算 `total_frames`。
         duration: f64,
+        /// 打击音轨的落地路径（wav）。`None` = 只出画面，不做按键音。
+        sfx_wav: Option<String>,
     },
     /// 中止正在进行的导出。
     CancelExport,
@@ -106,11 +121,42 @@ fn set_time(t: f64) {
 
 // ─────────────────────────── 场景壳 ───────────────────────────
 
-/// 包在 `GameScene` 外面的一层，只做一件事：把引擎推上来的结算页挡掉。
+/// 场景栈的栈底，对应桌面端的选歌页。
 ///
-/// 引擎在谱面放完后会 `NextScene::Overlay(EndingScene)`，那张界面是 macroquad 画的、
-/// 按钮也是 macroquad 的命中判定。Android 上结算改由 Compose 负责，所以这里把它吞掉，
-/// 同时把结算数据主动推给宿主。
+/// 自己什么都不画（纯黑），作用只有一个：当 `GameScene` / `EndingScene` 把自己弹光
+/// 之后回落到它，就代表「这一局结束、该回选歌页了」。`enter` 因此会：
+///   * 第一次（`Main::new` 初始化）什么都不做；
+///   * 之后再被 `enter`（结算页点「继续」的 `PopN(2)`，或暂停界面点「返回」的 `Pop`）
+///     报一次 `exited` 给宿主。
+struct HostRoot {
+    entered: bool,
+}
+
+impl Scene for HostRoot {
+    fn enter(&mut self, _tm: &mut TimeManager, _target: Option<RenderTarget>) -> Result<()> {
+        if self.entered {
+            RUNNING.store(false, Ordering::Relaxed);
+            set_time(0.);
+            report(r#"{"type":"exited"}"#.to_owned());
+        }
+        self.entered = true;
+        Ok(())
+    }
+
+    fn update(&mut self, _tm: &mut TimeManager) -> Result<()> {
+        Ok(())
+    }
+
+    fn render(&mut self, _tm: &mut TimeManager, _ui: &mut Ui) -> Result<()> {
+        clear_background(BLACK);
+        Ok(())
+    }
+}
+
+/// 包在 `GameScene` 外面的一层，**只给离线导出用**。
+///
+/// 导出时不需要任何界面：把 `GameScene` 单独放进栈里，逐帧渲进离屏 FBO。
+/// 交互游玩走的是原版场景栈（见 [`load_native`]），不经过这里。
 struct EngineScene {
     inner: GameScene,
     /// 已经报过一次结算，避免每帧重复上报。
@@ -137,22 +183,26 @@ impl EngineScene {
             j.num_of_notes(),
         )
     }
+}
 
-    fn state_json(&self) -> String {
-        let j = &self.inner.judge;
-        let counts = j.counts();
-        format!(
-            r#"{{"combo":{},"score":{},"accuracy":{},"perfect":{},"good":{},"bad":{},"miss":{},"finished":{}}}"#,
-            j.combo(),
-            j.score() as i64,
-            j.accuracy(),
-            counts[0],
-            counts[1],
-            counts[2],
-            counts[3],
-            self.finished,
-        )
-    }
+/// 在场景栈里找 `GameScene`（交互游玩时它上面可能还压着结算页）。
+fn game_in(scenes: &mut [Box<dyn Scene>]) -> Option<&mut GameScene> {
+    scenes.iter_mut().rev().find_map(|s| s.as_any_mut()?.downcast_mut::<GameScene>())
+}
+
+fn state_json(game: &GameScene) -> String {
+    let j = &game.judge;
+    let counts = j.counts();
+    format!(
+        r#"{{"combo":{},"score":{},"accuracy":{},"perfect":{},"good":{},"bad":{},"miss":{},"finished":false}}"#,
+        j.combo(),
+        j.score() as i64,
+        j.accuracy(),
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+    )
 }
 
 impl Scene for EngineScene {
@@ -190,13 +240,15 @@ impl Scene for EngineScene {
         self.inner.render(tm, ui)
     }
 
+    /// 借出里面的 `GameScene`：宿主的 `Cmd::Export` / `SetVolume` / `Hold` 都是按
+    /// `GameScene` 找场景的，导出栈里只有这一层包壳，所以直接透传进去。
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
+        Some(&mut self.inner)
     }
 
     fn next_scene(&mut self, tm: &mut TimeManager) -> NextScene {
         match self.inner.next_scene(tm) {
-            // 结算页由 Compose 画：吞掉 Overlay，顺手把成绩推上去。
+            // 离线导出不画结算页：吞掉 Overlay。
             NextScene::Overlay(_) => {
                 if !self.finished {
                     self.finished = true;
@@ -205,8 +257,8 @@ impl Scene for EngineScene {
                 NextScene::None
             }
             // 暂停界面里的「返回」会让 `GameScene` 要求弹出自己（`should_exit`）。
-            // 我们的场景栈里只有这一层，`Main` 会把这次 Pop 当成「弹不出去 → 重新 enter」，
-            // 也就是悄悄重开一局。所以这里拦下来，改成通知宿主回选歌页。
+            // 导出栈里只有这一层，`Main` 会把这次 Pop 当成「弹不出去 → 重新 enter」，
+            // 也就是悄悄重开一局。所以这里拦下来，改成通知宿主。
             NextScene::Pop | NextScene::PopN(_) | NextScene::Exit => {
                 if !self.exited {
                     self.exited = true;
@@ -231,8 +283,94 @@ fn mode_of(code: i32) -> GameMode {
     }
 }
 
-/// 装一张谱面：读 info → 取曲绘背景 → 建 GameScene → 装进 Main。
-async fn load(main: &mut Option<Main>, path: String, mode: i32, config: Option<Config>, range: Option<(f64, Option<f64>)>) -> Result<()> {
+/// 装载入口：交互游玩走原版场景栈，离线导出只建 `GameScene`。
+async fn load(
+    main: &mut Option<Main>,
+    path: String,
+    mode: i32,
+    config: Option<Config>,
+    range: Option<(f64, Option<f64>)>,
+    native_ui: bool,
+) -> Result<()> {
+    if native_ui {
+        load_native(main, path, mode, config, range).await
+    } else {
+        load_offline(main, path, mode, config, range).await
+    }
+}
+
+/// 交互游玩：**完全照搬原版** —— 建一个 `LoadingScene` 压进场景栈，剩下的全交给引擎。
+///
+/// `LoadingScene` 自己会在 `update` 里把 `GameScene` 建好（曲绘解码、音频准备那些
+/// 都发生在加载页显示期间），然后 `NextScene::Replace` 顶掉自己；谱面放完后
+/// `GameScene` 再 `Overlay` 出 `EndingScene`。这三张界面都是 `dps` 里的原始代码，
+/// 宿主这里一帧都不参与绘制。
+async fn load_native(
+    main: &mut Option<Main>,
+    path: String,
+    mode: i32,
+    config: Option<Config>,
+    range: Option<(f64, Option<f64>)>,
+) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    let stage = |what: &str| crate::log_error(&format!("load [{:>6.2}s] {what}", t0.elapsed().as_secs_f64()));
+    stage(&format!("start: {path}"));
+    report(r#"{"type":"loading"}"#.to_owned());
+
+    let mut fs = fs_from_file(std::path::Path::new(&path)).with_context(|| format!("打开谱面失败: {path}"))?;
+    stage("fs opened");
+    let info = load_info(fs.as_mut()).await.context("读取谱面信息失败")?;
+    stage(&format!("info ok: music={} illustration={}", info.music, info.illustration));
+    report(format!(
+        r#"{{"type":"loaded","name":{},"charter":{},"difficulty":{},"level":{}}}"#,
+        json_str(&info.name),
+        json_str(&info.charter),
+        json_str(&info.difficulty),
+        json_str(&info.level),
+    ));
+
+    let mut config = config.unwrap_or_default();
+    config.init();
+    if let Some((start, end)) = range {
+        config.play_start_time = start.max(0.0);
+        config.play_end_time = end;
+    }
+
+    // 加载页本体：曲绘 / 模糊背景 / 难度卡 / Tip / 扫光条全在 `loading.rs` 里。
+    let loading = LoadingScene::new(None, mode_of(mode), info, &config, fs, None, None, None)
+        .await
+        .context("创建加载页失败")?;
+    stage("LoadingScene ok");
+
+    match main {
+        Some(m) => m.set_scene(Box::new(HostRoot { entered: false }))?,
+        None => {
+            *main = Some(
+                Main::new(Box::new(HostRoot { entered: false }), TimeManager::default(), None)
+                    .await
+                    .context("创建 Main 失败")?,
+            )
+        }
+    }
+    if let Some(m) = main {
+        m.push_overlay(Box::new(loading))?;
+    }
+    RUNNING.store(true, Ordering::Relaxed);
+    // 加载页已经就位：宿主这时才把 Compose 那层让开（曲绘解码期间选歌页一直挂着，
+    // 和原版「选歌页 → 加载页」的切换点一致）。
+    report(r#"{"type":"loading_page"}"#.to_owned());
+    stage("loading page pushed");
+    Ok(())
+}
+
+/// 离线导出：不需要界面，`GameScene` 单独一层，逐帧渲进离屏 FBO。
+async fn load_offline(
+    main: &mut Option<Main>,
+    path: String,
+    mode: i32,
+    config: Option<Config>,
+    range: Option<(f64, Option<f64>)>,
+) -> Result<()> {
     let t0 = std::time::Instant::now();
     let stage = |what: &str| crate::log_error(&format!("load [{:>6.2}s] {what}", t0.elapsed().as_secs_f64()));
     stage(&format!("start: {path}"));
@@ -277,30 +415,18 @@ async fn load(main: &mut Option<Main>, path: String, mode: i32, config: Option<C
 
     // 谱面时长（音乐长度，秒）：导出功能靠它算总帧数。
     let track_length = game.res.track_length;
+    // 谱面偏移：导出时视频第 0 秒对应音乐文件的第 `offset` 秒，宿主要拿它裁音乐轨。
+    let offset = game.export_offset();
     let boxed: Box<dyn Scene> = Box::new(EngineScene { inner: game, finished: false, exited: false });
     match main {
-        Some(m) => {
-            // 换谱：把旧场景整个换掉，时间轴归零。
-            m.scenes.clear();
-            m.scenes.push(boxed);
-            m.seek_time(0.);
-            boxed_enter(m)?;
-        }
+        Some(m) => m.set_scene(boxed)?,
         None => {
             *main = Some(Main::new(boxed, TimeManager::default(), None).await.context("创建 Main 失败")?);
         }
     }
     RUNNING.store(true, Ordering::Relaxed);
-    report(format!(r#"{{"type":"started","duration":{}}}"#, track_length));
+    report(format!(r#"{{"type":"started","duration":{track_length},"offset":{offset}}}"#));
     stage("started");
-    Ok(())
-}
-
-fn boxed_enter(main: &mut Main) -> Result<()> {
-    let (scenes, tm) = main.scenes_and_time();
-    if let Some(top) = scenes.last_mut() {
-        top.enter(tm, None)?;
-    }
     Ok(())
 }
 
@@ -366,6 +492,9 @@ pub async fn run() -> Result<()> {
 
     // 离线视频导出状态：`Some(...)` 表示正在逐帧渲染。
     let mut export: Option<crate::export::ExportState> = None;
+    /// 导出时 `tm.now()` 与 `res.time` 的差（谱面偏移）。导出逐帧拨时钟时加它，
+    /// 第 0 帧才正好是谱面第 0 秒。
+    let mut export_offset = 0f64;
 
     loop {
         // 每帧的间隔与最差帧（判定掉帧就看 worst）。
@@ -376,8 +505,8 @@ pub async fn run() -> Result<()> {
         fps_worst = fps_worst.max(frame_dt);
         for cmd in take_commands() {
             match cmd {
-                Cmd::Load { path, mode, config, range } => {
-                    if let Err(err) = load(&mut main, path, mode, config, range).await {
+                Cmd::Load { path, mode, config, range, native_ui } => {
+                    if let Err(err) = load(&mut main, path, mode, config, range, native_ui).await {
                         crate::log_error(&format!("load FAILED: {err:?}"));
                         report(format!(r#"{{"type":"error","message":{}}}"#, json_str(&format!("{err:?}"))));
                     }
@@ -409,33 +538,94 @@ pub async fn run() -> Result<()> {
                         }
                     }
                 }
+                Cmd::Hold(hold) => {
+                    // 栈里可能压着结算页，从顶往下找 `GameScene`。
+                    if let Some(m) = &mut main {
+                        let (scenes, tm) = m.scenes_and_time();
+                        if let Some(game) = game_in(scenes) {
+                            game.set_ui_hold(hold, tm)?;
+                        }
+                    }
+                }
                 Cmd::Restart => {
+                    // 原版结算页的「重试」走 `NextScene::Pop`（`Main` 负责重新 `enter`），
+                    // 这里只保留给宿主显式调用的等价路径。
                     if let Some(m) = &mut main {
                         m.seek_time(0.);
-                        boxed_enter(m)?;
+                        let (scenes, tm) = m.scenes_and_time();
+                        if let Some(game) = game_in(scenes) {
+                            game.enter(tm, None)?;
+                        }
                     }
                 }
                 Cmd::SetVolume(music, sfx) => {
                     if let Some(m) = &mut main {
                         let (scenes, _) = m.scenes_and_time();
-                        if let Some(any) = scenes.last_mut().and_then(|s| s.as_any_mut()) {
-                            if let Some(scene) = any.downcast_mut::<EngineScene>() {
-                                scene.inner.set_volume(music, sfx);
-                            }
+                        if let Some(game) = game_in(scenes) {
+                            game.set_volume(music, sfx);
                         }
                     }
                 }
-                Cmd::Export { width, height, fps, duration } => {
+                Cmd::Export { width, height, fps, duration, sfx_wav } => {
                     if let Some(m) = &mut main {
                         // 导出前把配置调好：autoplay、关交互、隐藏暂停（后者由 recording 标记管）。
                         {
                             let (scenes, _) = m.scenes_and_time();
-                            if let Some(any) = scenes.last_mut().and_then(|s| s.as_any_mut()) {
-                                if let Some(scene) = any.downcast_mut::<EngineScene>() {
-                                    let cfg = &mut scene.inner.res.config;
-                                    cfg.mods.insert(dps::config::Mods::AUTOPLAY);
-                                    cfg.interactive = false;
-                                    cfg.render_ui_pause = false;
+                            if let Some(game) = game_in(scenes) {
+                                let cfg = &mut game.res.config;
+                                cfg.mods.insert(dps::config::Mods::AUTOPLAY);
+                                cfg.interactive = false;
+                                cfg.render_ui_pause = false;
+                            }
+                        }
+                        // 把场景拉到「正好在播」并把时钟对齐到谱面 0 秒：不做这一步，成片
+                        // 开头会多一段静止的入场画面（1.2s + 谱面 offset），结尾还会撞进收场淡出。
+                        // 顺手清掉 `disable_hit_fx`，否则打击特效与按键音在成片里全没有。
+                        let offset = {
+                            let (scenes, tm) = m.scenes_and_time();
+                            match game_in(scenes) {
+                                Some(game) => {
+                                    let offset = game.export_offset();
+                                    game.prepare_export(tm, offset);
+                                    export_offset = offset;
+                                    offset
+                                }
+                                None => 0.,
+                            }
+                        };
+                        crate::log_error(&format!("export offset: {offset:.3}s"));
+                        // 成片只覆盖谱面自己的播放窗口：`prepare_export` 已把第 0 帧对齐到谱面
+                        // 0 秒，这里再把时长顶死在 `track_length` 上。宿主传进来的时长万一比它长
+                        // （历史版本的算法 / 桌面端 `chart_length + ending_length` 那套），多出来
+                        // 的几秒正好落在 `State::Ending` 的收场淡出与结算页上 —— 也就是用户看到的
+                        // 「成片结尾多一段 ending」。
+                        let mut duration = duration;
+                        {
+                            let (scenes, _) = m.scenes_and_time();
+                            if let Some(game) = game_in(scenes) {
+                                let track_length = game.res.track_length;
+                                if duration > track_length + 1e-3 {
+                                    crate::log_error(&format!(
+                                        "export duration clamped: {duration:.3}s -> {track_length:.3}s"
+                                    ));
+                                    duration = track_length;
+                                }
+                            }
+                        }
+                        // 打击音轨：按谱面音头离线合成。导出是静音渲染（`set_audio_silent`），
+                        // 引擎自己不会出声，所以这条轨只能事后由 ffmpeg 混进成片。
+                        if let Some(path) = &sfx_wav {
+                            let t0 = std::time::Instant::now();
+                            let (scenes, _) = m.scenes_and_time();
+                            if let Some(game) = game_in(scenes) {
+                                let samples = game.render_hitsound_track(duration, 48_000);
+                                match crate::export::write_pcm16_wav(path, &samples, 48_000) {
+                                    Ok(()) => crate::log_error(&format!(
+                                        "sfx track: {} frames, {:.2}s to build -> {path}",
+                                        samples.len() / 2,
+                                        t0.elapsed().as_secs_f64()
+                                    )),
+                                    Err(err) => crate::log_error(&format!("sfx track write FAILED: {err}")),
                                 }
                             }
                         }
@@ -444,11 +634,9 @@ pub async fn run() -> Result<()> {
                         // 静音标记只是让 `set_volume` 算出 amplifier=0，还得推一次才生效。
                         {
                             let (scenes, _) = m.scenes_and_time();
-                            if let Some(any) = scenes.last_mut().and_then(|s| s.as_any_mut()) {
-                                if let Some(scene) = any.downcast_mut::<EngineScene>() {
-                                    let v = scene.inner.res.config.volume_music;
-                                    scene.inner.set_volume(v, scene.inner.res.config.volume_sfx);
-                                }
+                            if let Some(game) = game_in(scenes) {
+                                let v = game.res.config.volume_music;
+                                game.set_volume(v, game.res.config.volume_sfx);
                             }
                         }
                         let total_frames = ((duration.max(0.1)) * fps).ceil() as u32;
@@ -484,25 +672,56 @@ pub async fn run() -> Result<()> {
                 // 60fps，再加上读回/转换/编码的开销就掉到 ~30fps —— 25197 帧要 14 分钟。
                 // 这里一次事件循环连续渲 BATCH 帧，中间不等 vsync，让瓶颈落到 GPU
                 // 读回与 MediaCodec 本身；JNI 转换线程有界通道会自然形成背压，不会跑飞。
-                const EXPORT_BATCH: u32 = 16;
+                // 一批渲染的时间预算：每批结束都要 `next_frame().await` 等一个 vsync
+                // （60Hz 下 16.6ms），这段时间是完全不出帧的。原来写死 16 帧 —— 一帧
+                // 越便宜，vsync 的占比就越高（16 帧只花 100ms 时白等 15%）。
+                // 改成「跑满 40ms 或 96 帧就交还一次事件循环」：vsync 占比固定在一成
+                // 以内，取消 / 退出也仍然能在 40ms 内被看见。
+                const EXPORT_BATCH_MAX: u32 = 96;
+                const EXPORT_BATCH_MS: f64 = 40.;
                 let mut export_error: Option<String> = None;
                 let mut export_finished = false;
                 if let Some(ex) = &mut export {
-                    for _ in 0..EXPORT_BATCH {
+                    let batch_start = std::time::Instant::now();
+                    for batch_i in 0..EXPORT_BATCH_MAX {
+                        if batch_i > 0
+                            && batch_start.elapsed().as_secs_f64() * 1000. >= EXPORT_BATCH_MS
+                        {
+                            break;
+                        }
                         // 取消 / 退出要能在一批之内被看见（不拿走命令，留给下一轮统一处理）。
                         if QUEUE.lock().unwrap().iter().any(|c| matches!(c, Cmd::CancelExport | Cmd::Exit)) {
                             break;
                         }
+                        // 切到后台时窗口 surface 会被销毁，miniquad 随即把 EGL 上下文摘掉，
+                        // 之后所有 GL 命令都无效。这里补一个 pbuffer 把上下文续上，
+                        // 否则用户一按 HOME 导出就停住了（前台服务保得住进程，保不住 surface）。
+                        crate::egl_pb::maintain();
                         let t = ex.frame_time();
-                        m.seek_time(t);
+                        // `res.time = tm.now() - offset`：拨到 `t + offset` 才能让画面正好
+                        // 停在第 t 秒的谱面上（不加就是「整条谱面被顶后一个 offset」）。
+                        m.seek_time(t + export_offset);
                         let res = (|| -> Result<()> {
                             m.update()?;
                             // 设导出目标：`chart_onto()` 会优先返回它，画面渲到离屏 FBO。
                             {
                                 let (scenes, _) = m.scenes_and_time();
-                                if let Some(any) = scenes.last_mut().and_then(|s| s.as_any_mut()) {
-                                    if let Some(scene) = any.downcast_mut::<EngineScene>() {
-                                        scene.inner.res.export_target = Some(ex.target);
+                                if let Some(game) = game_in(scenes) {
+                                    game.res.export_target = Some(ex.target);
+                                    // 诊断：2K 以上点击特效被吃时，先看这行有没有 chart_target、
+                                    // 它的尺寸跟导出 FBO 对不对得上、粒子池满不满。
+                                    if ex.frame == 0 {
+                                        let ct = game.res.chart_target.as_ref().map(|c| c.dim());
+                                        crate::log_error(&format!(
+                                            "export diag: frame0 target={}x{} chart_target={:?} no_effect={} sample={} particle={} max_particles={}",
+                                            ex.width,
+                                            ex.height,
+                                            ct,
+                                            game.res.no_effect,
+                                            game.res.config.sample_count,
+                                            game.res.config.particle,
+                                            game.res.config.max_particles,
+                                        ));
                                     }
                                 }
                             }
@@ -510,10 +729,8 @@ pub async fn run() -> Result<()> {
                             // 渲完清掉，避免影响正常播放。
                             {
                                 let (scenes, _) = m.scenes_and_time();
-                                if let Some(any) = scenes.last_mut().and_then(|s| s.as_any_mut()) {
-                                    if let Some(scene) = any.downcast_mut::<EngineScene>() {
-                                        scene.inner.res.export_target = None;
-                                    }
+                                if let Some(game) = game_in(scenes) {
+                                    game.res.export_target = None;
                                 }
                             }
                             Ok(())
@@ -524,8 +741,9 @@ pub async fn run() -> Result<()> {
                             break;
                         }
                         let more = ex.capture_frame();
-                        // 每 30 帧报一次进度（一批 16 帧，所以有时一批报两次）。
-                        if ex.frame % 30 == 0 || ex.frame + 1 == ex.total_frames {
+                        // 每 60 帧报一次进度（一批最多 96 帧，所以有时一批报两次）。
+                        // 这条要走 JNI + JSON 到界面，别太频繁。
+                        if ex.frame % 60 == 0 || ex.frame + 1 == ex.total_frames {
                             report(format!(
                                 r#"{{"type":"export_progress","frame":{},"total":{}}}"#,
                                 ex.frame, ex.total_frames
@@ -546,6 +764,7 @@ pub async fn run() -> Result<()> {
                         }
                     }
                     export = None;
+                    export_offset = 0.;
                     dps::ext::set_recording(false);
                     dps::ext::set_audio_silent(false);
                     let reason = export_error.unwrap_or_default();
@@ -566,16 +785,14 @@ pub async fn run() -> Result<()> {
                     } else {
                         let now = m.time();
                         set_time(now);
-                        // 状态每秒回传 10 次就够 Compose 画 HUD 了，太频繁反而抢 JNI。
+                        // 状态每秒回传 10 次就够宿主用了，太频繁反而抢 JNI。
+                        // 加载页 / 结算页期间栈里可能还没有 `GameScene`（或它被结算页盖住），
+                        // 这时不回报 —— 界面本来就不归 Compose 画。
                         if now - last_report > 0.1 || now < last_report {
                             last_report = now;
                             let (scenes, _) = m.scenes_and_time();
-                            let payload = scenes
-                                .last_mut()
-                                .and_then(|s| s.as_any_mut())
-                                .and_then(|any| any.downcast_mut::<EngineScene>())
-                                .map(|s| s.state_json());
-                            if let Some(payload) = payload {
+                            if let Some(game) = game_in(scenes) {
+                                let payload = state_json(game);
                                 report(format!(r#"{{"type":"state","time":{now},"data":{payload}}}"#));
                             }
                         }

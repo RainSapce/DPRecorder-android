@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- 前景：用户提供的黄色图标，透明背景叠在黑色底上。 -->
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
     <background android:drawable="@color/ic_launcher_background" />
-    <!-- Android 13+ 主题图标（MIUIx / Monet）走这一层，只取形状。 -->
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- Android 13+ 主题图标（md3 / Monet）：用同一形状生成单色层，系统按主题重新着色。 -->
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>

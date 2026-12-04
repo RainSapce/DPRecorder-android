@@ -585,6 +585,9 @@ impl Emitter {
 
     fn emit_particle(&mut self, offset: Vec2) {
         if self.gpu_particles.len() == self.config.max_particles {
+            // 粒子池满：后续所有发射都被丢弃（“点击特效被吃”）。只在真正命中时打一行，
+            // 避免刷屏；这条能区分「特效没发出来」还是「发出来但没画对」。
+            crate::diag!("particle pool full: len={} max={}", self.gpu_particles.len(), self.config.max_particles);
             return;
         }
         let offset = offset + self.config.emission_shape.gen_random_point();
@@ -784,6 +787,11 @@ impl Emitter {
         }
 
         self.bindings.vertex_buffers[1].update(ctx, &self.gpu_particles[..]);
+    }
+
+    /// 当前存活粒子数（导出诊断用）。
+    pub fn live_count(&self) -> usize {
+        self.gpu_particles.len()
     }
 
     /// Immediately emit N particles, ignoring "emitting" and "amount" params of EmitterConfig

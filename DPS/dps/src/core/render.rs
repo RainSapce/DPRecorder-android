@@ -16,11 +16,22 @@ pub struct MSRenderTarget {
 pub fn copy_fbo(src: GLuint, dst: GLuint, dim: (u32, u32)) -> bool {
     unsafe {
         use miniquad::gl::*;
+        // 噪域 / UI 的硬件 scissor 可能残留到这一帧末尾；blit 受 scissor 影响时
+        // 只会拷贝其中一小块，画面于是缺一块黑。合成整张 FBO 前临时关掉，结束后恢复。
+        let mut scissor = 0;
+        glGetIntegerv(GL_SCISSOR_TEST, &mut scissor);
+        if scissor != 0 {
+            glDisable(GL_SCISSOR_TEST);
+        }
         glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
         let (w, h) = (dim.0 as i32, dim.1 as i32);
         glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glGetError() == GL_NO_ERROR
+        let ok = glGetError() == GL_NO_ERROR;
+        if scissor != 0 {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        ok
     }
 }
 

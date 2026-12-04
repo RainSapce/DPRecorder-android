@@ -100,6 +100,12 @@ public final class QuadSurface extends SurfaceView implements View.OnTouchListen
     @SuppressWarnings("deprecation")
     @Override
     public boolean onKey(View v, int keyCode, KeyEvent event) {
+        // 返回键必须放走：这个监听器对其它键一律 `return true`，如果它拿着焦点，
+        // KEYCODE_BACK 会被吞在这里，Activity 的 OnBackPressedDispatcher（Compose 的
+        // BackHandler）就永远收不到 —— 表现是「返回键/手势没反应」或走系统默认退出。
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            return false;
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode != 0) {
             QuadNative.surfaceOnKeyDown(keyCode);
         }

@@ -41,7 +41,8 @@ data class GameSettings(
         put("offset", offsetMs.toDouble() / 1000.0)
         put("speed", speed.toDouble())
         put("renderJudgeRange", showJudgeRange)
-        put("interactive", true)
+        // 纯自动渲染工具：关闭手动交互，autoplay 由 toEngineJson 统一强制打开。
+        put("interactive", false)
         put("lowResolutionMode", lowResolution)
         // 引擎侧字段名是 `adjust_time_new`（serde rename），不是 autoTweakOffset。
         put("adjust_time_new", autoTweakOffset)

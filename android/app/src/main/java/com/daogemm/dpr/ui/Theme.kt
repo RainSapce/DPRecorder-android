@@ -54,6 +54,25 @@ object Phi {
     val Border2 = Color(0x1FFFFFFF)
     /** 控件外框描边（`--phi-border-l3`，`#ffffff29`）。 */
     val Border3 = Color(0x29FFFFFF)
+    /** 更实的描边（`--phi-border-l4`，`#fff3` = 20% 白）：二级分区标题前那根小竖条。 */
+    val Border4 = Color(0x33FFFFFF)
+
+    // ── 弹窗（`design/dialog.css`）──
+    /**
+     * 弹窗卡片底：`rgb(21 21 23 / 88%)`。
+     *
+     * 桌面端每个 `v-dialog` 都套这套皮 —— 直角、1 px 描边、纯白文字，
+     * 不许用 Compose/Material 的默认圆角卡片。
+     */
+    val DialogFill = Color(0xE0151517)
+    /** 弹窗遮罩：`.v-overlay__scrim` 改成 `rgb(0 0 0 / 32%)` 之后的值。 */
+    val ScrimDim = Color(0x52000000)
+
+    // ── 开关记号（`--phi-static-green-400` / `--phi-static-red-400`）──
+    /** 开关「开」那半边的勾。 */
+    val SwitchOn = Color(0xFF4ED17E)
+    /** 开关「关」那半边的叉。 */
+    val SwitchOff = Color(0xFFF25A5A)
 
     // ── 交互反馈（--phi-interactive-*）──
     /** 悬停叠层（`--phi-interactive-hover`，`#ffffff14`）。 */

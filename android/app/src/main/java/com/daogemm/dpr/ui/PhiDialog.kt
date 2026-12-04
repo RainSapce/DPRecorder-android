@@ -1,0 +1,246 @@
+package com.daogemm.dpr.ui
+
+import android.graphics.drawable.ColorDrawable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+
+/**
+ * DPRecorder 的弹窗骨架 —— 规格直接抄桌面端 `DPR/src/design/dialog.css`。
+ *
+ * 桌面端每个 `v-dialog` 都套同一层皮，所以这里也只能有一份实现，不许各个弹窗自己
+ * 用 `AlertDialog` / `Card` 拼：
+ *
+ * | 项 | 桌面端 | 这里 |
+ * | --- | --- | --- |
+ * | 遮罩 | `.v-overlay__scrim` → `rgb(0 0 0 / 32%)` | [Phi.ScrimDim] |
+ * | 卡片底 | `rgb(21 21 23 / 88%)` | [Phi.DialogFill] |
+ * | 描边 | `1px var(--phi-border-l2)` | `1.dp` [Phi.Border2] |
+ * | 圆角 | `border-radius: 0 !important` | [RectangleShape] |
+ * | 标题 | 居中、`1.5rem`、`font-weight: 400`、纯白 | 20.sp / Normal / [Phi.Text] |
+ * | 正文 | 纯白 | [Phi.Text] |
+ * | 按钮 | `v-btn variant="text"`，白字、无底 | [PhiDialogButton] |
+ *
+ * 系统那层窗口遮罩与窗口背景要被掐掉：Compose 的 `Dialog` 默认会铺一层主题 scrim，
+ * 再叠上我自己的 32% 黑就变成两层；窗口背景则是主题的 `windowBackground`，
+ * 不透明的话「页面变暗」这个效果整个丢掉。
+ *
+ * @param onDismissRequest 传 `null` 表示不可关闭（导出进行中），此时点遮罩、按返回键都无效。
+ */
+@Composable
+fun PhiDialog(
+    title: String,
+    onDismissRequest: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    maxWidth: Dp = 440.dp,
+    actions: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dismissible = onDismissRequest != null
+    Dialog(
+        onDismissRequest = { onDismissRequest?.invoke() },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = dismissible,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            window?.setDimAmount(0f)
+            window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+        }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Phi.ScrimDim)
+                .then(
+                    if (dismissible) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onDismissRequest?.invoke() }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier
+                    .widthIn(max = maxWidth)
+                    .fillMaxWidth()
+                    // 吃掉落在卡片上的点击，否则会穿到外层遮罩把弹窗关掉。
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .background(Phi.DialogFill)
+                    .border(1.dp, Phi.Border2, RectangleShape)
+                    .padding(bottom = 6.dp),
+            ) {
+                Text(
+                    title,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 26.dp, end = 26.dp, top = 20.dp, bottom = 10.dp),
+                    color = Phi.Text,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 26.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Column(Modifier.padding(horizontal = 26.dp), content = content)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions,
+                )
+            }
+        }
+    }
+}
+
+/** 弹窗底部的文字按钮：桌面端 `v-btn variant="text"` —— 无底、无圆角、白字。 */
+@Composable
+fun PhiDialogButton(
+    text: String,
+    onClick: () -> Unit,
+    primary: Boolean = false,
+) {
+    Box(
+        Modifier
+            .height(36.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = Phi.Text,
+            fontSize = 13.sp,
+            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
+        )
+    }
+}
+
+/**
+ * 弹窗里的一行说明文字（谱名、路径之类）。
+ *
+ * 桌面端正文是纯白，但这类次级信息在 88% 深底上全白会盖过标题，所以降一档用
+ * [Phi.TextSecondary]；真正需要「纯白」的正文由调用方自己写 `Text`。
+ */
+@Composable
+fun PhiDialogLine(text: String, dim: Boolean = true) {
+    Text(
+        text,
+        color = if (dim) Phi.TextSecondary else Phi.Text,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+    )
+}
+
+/**
+ * 单选分段控件 —— 外观照 `config.css` 的 `.cfg-radio`：
+ * 一圈 `--phi-border-l3` 外框、选项之间一条 `--phi-border-l2` 分界线、直角、
+ * **只有选中那格填 `--phi-interactive-active` 灰底**，未选中的格子透明。
+ *
+ * 桌面端那种分段是给「罗马模式 / 中文模式」这类二选一用的；导出弹窗里的
+ * 分辨率 / 帧率借用同一个外壳，所以选项可以是三项一行。
+ */
+@Composable
+fun PhiSegmented(
+    options: List<String>,
+    selected: String?,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier.fillMaxWidth().height(32.dp).border(1.dp, Phi.Border3, RectangleShape)) {
+        options.forEachIndexed { index, label ->
+            if (index > 0) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
+            }
+            val on = label == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(if (on) Phi.Active else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelect(label) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (on) Phi.Text else Phi.TextTertiary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** 弹窗里的小节标题（「分辨率」「帧率」）—— 桌面端配置项名的次级字色。 */
+@Composable
+fun PhiDialogLabel(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier = modifier, color = Phi.TextTertiary, fontSize = 11.sp)
+}
+
+/**
+ * 进度条：桌面端用的是 Vuetify 的 `v-progress-linear` —— 直角、细条、
+ * 底槽 `--phi-border-l2`、已填充段用强调色。
+ */
+@Composable
+fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(3.dp).background(Phi.Border2)) {
+        Box(
+            Modifier
+                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .fillMaxHeight()
+                .background(Phi.Accent),
+        )
+    }
+}

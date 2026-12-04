@@ -375,8 +375,8 @@ impl JudgeLine {
         }
         match u8::from_str_radix(&hex[0..2], 16) {
             Ok(r) => {
-                let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(fallback.g as u8 * 255);
-                let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(fallback.b as u8 * 255);
+                let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or((fallback.g * 255.) as u8);
+                let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or((fallback.b * 255.) as u8);
                 Color::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.0)
             }
             Err(_) => fallback,

@@ -2,7 +2,6 @@ package com.daogemm.dpr.chart
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import com.daogemm.dpr.engine.NativeEngine
 import org.json.JSONObject
 import java.io.File
@@ -19,19 +18,40 @@ data class ChartEntry(
     /** 曲绘的绝对路径（可能不存在）。 */
     val illustrationPath: String?,
     val isZip: Boolean,
+    /** info 里的曲师 / 画师，加载页底部那两行用。 */
+    val composer: String = "",
+    val illustrator: String = "",
+    /**
+     * 谱面音乐文件的绝对路径（可能不存在：散装单文件谱面就没有）。
+     * 导出收尾用 ffmpeg 把它混进视频 —— MediaCodec 那条路只出画面。
+     */
+    val musicPath: String? = null,
+    /** 谱面 info 里的音频偏移（秒）。导出时音频起点 = `-offsetSec`。 */
+    val offsetSec: Double = 0.0,
+    /**
+     * info 里的试听区间（秒）。
+     *
+     * 桌面端「预览」放的就是这一段（`preview.rs`），不是渲染参数里的「预览开始时间」——
+     * 后者是给导出短片用的。混用会从错误的位置起播：谱面比那个数字短时，一进去就把
+     * 全曲判完，直接弹结算页（1000000 分）。
+     */
+    val previewStart: Double = 0.0,
+    /** 试听结束（秒）；null / 0 表示播到谱面结尾。 */
+    val previewEnd: Double? = null,
 ) {
     /** 列表里按「等级 + 难度名」排，和桌面端选歌页一致。 */
     val sortKey: String get() = level.padStart(4, '0')
 }
 
 /**
- * 谱面仓库。
+ * 谱面装载口。
  *
- * 目录约定（与桌面端 `data/charts` 同构）：`<外部私有目录>/charts/<谱面目录或 zip>`。
- * 每个子目录里是 `info.yml` / `info.json` + 谱面 + 音乐 + 曲绘。
+ * 这里**没有「谱面库」**：不再扫目录、不再列清单，界面上也没有一处展示「库里有哪些谱面」。
+ * 用户从系统文件选择器（或从别的应用分享过来）挑一个文件，[take] 把它摊到工作目录里、
+ * 交给引擎 `probeChart` 读一次信息，返回一个可以直接 `loadChart` 的 [ChartEntry]。
  *
- * 元信息一律交给 Rust 的 `probeChart` 解析 —— 那是引擎自己的 `load_info`，
- * 与游玩时看到的完全一致；Kotlin 这边不重复实现 YAML 解析。
+ * 工作目录 `<外部私有目录>/charts/` 留着是有用的：`.pez` 得解开才能被引擎当目录读，
+ * 而解开的这份要活过整个播放/导出过程 —— 它就是「这一次选中的谱面」，不是一份可浏览的库。
  */
 class ChartRepository(private val context: Context) {
 
@@ -41,21 +61,102 @@ class ChartRepository(private val context: Context) {
             return File(base, "charts").apply { if (!exists()) mkdirs() }
         }
 
-    /** 扫描全部谱面。解析失败的条目直接跳过（半个谱面放进列表只会让用户点了报错）。 */
-    fun scan(): List<ChartEntry> {
-        val dir = root
-        val files = dir.listFiles() ?: return emptyList()
-        return files
-            .filter { it.isDirectory || it.name.endsWith(".zip", ignoreCase = true) || it.name.endsWith(".pez", ignoreCase = true) }
-            .mapNotNull { runCatching { probe(it) }.getOrNull() }
-            .sortedWith(compareBy({ it.sortKey }, { it.name }))
+    /**
+     * 把 SAF uri（或分享进来的 uri）变成一份能直接用的谱面。
+     *
+     * - `.pez` / `.zip` / `.mcz` 这类包：解到 `charts/<名字>/`，单层嵌套会摊平
+     * - 散装谱面（`.json` / `.pec`）：拷成 `charts/<名字>`
+     *
+     * 类型判断交给 [IncomingFile]：分享进来的文件名常常没有扩展名（`content://…/1234567`），
+     * 只按名字分岔会误报「不认识的文件类型」。
+     *
+     * 失败抛异常，`message` 已经是能显示给用户的中文。
+     */
+    fun take(uri: Uri): ChartEntry {
+        val displayName = IncomingFile.displayName(context, uri)
+        val base = displayName
+            .substringBeforeLast('.')
+            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .ifBlank { "chart" }
+        return when (IncomingFile.kind(context, uri)) {
+            IncomingKind.ARCHIVE -> unpack(uri, base)
+            IncomingKind.CHART -> copySingle(uri, chartFileName(displayName))
+            IncomingKind.MALODY -> error("这是 Malody 谱面，请到「Malody 导入」里打开")
+            IncomingKind.UNKNOWN -> error(
+                if (displayName.isBlank()) "不认识的文件（读不到文件名，也可能不是谱面）"
+                else "不认识的文件类型：$displayName"
+            )
+        }
     }
 
+    /** 散装谱面的落地文件名：名字丢了就补一个 `.json`，否则引擎那边按单文件读会认不出来。 */
+    private fun chartFileName(displayName: String): String {
+        val safe = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        return when {
+            safe.isBlank() -> "chart_${System.currentTimeMillis()}.json"
+            IncomingFile.extOf(safe) in setOf("json", "pec") -> safe
+            else -> "$safe.json"
+        }
+    }
+
+    private fun unpack(uri: Uri, baseName: String): ChartEntry {
+        val target = File(root, baseName.ifBlank { "chart" })
+        if (target.exists()) target.deleteRecursively()
+        if (!target.mkdirs()) error("无法创建目录 ${target.name}")
+
+        var wrote = 0
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input.buffered()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    // 防目录穿越：zip 里的 ../ 不能写到 charts/ 外面去。
+                    if (!name.contains("..") && !entry.isDirectory) {
+                        val out = File(target, name)
+                        out.parentFile?.mkdirs()
+                        out.outputStream().use { zip.copyTo(it) }
+                        wrote++
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+        } ?: error("读不到选中的文件")
+
+        if (wrote == 0) {
+            target.deleteRecursively()
+            error("这个包里是空的")
+        }
+        flattenIfNested(target)
+        return probe(target) ?: run {
+            target.deleteRecursively()
+            error("这个包里没有 info.yml / info.json，不是谱面包")
+        }
+    }
+
+    private fun copySingle(uri: Uri, displayName: String): ChartEntry {
+        val safe = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        val target = File(root, safe)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().buffered().use { input.copyTo(it) }
+        } ?: error("读不到选中的文件")
+        if (target.length() == 0L) {
+            target.delete()
+            error("这个文件是空的")
+        }
+        return probe(target) ?: run {
+            target.delete()
+            error("读不出谱面信息：$displayName")
+        }
+    }
+
+    /** 谱面自带的信息交给引擎解析（和游玩时看到的一致），Kotlin 不重复实现 YAML。 */
     private fun probe(file: File): ChartEntry? {
         val json = NativeEngine.probeChart(file.absolutePath)
         val o = JSONObject(json)
         if (o.has("error")) return null
         val illustration = o.optString("illustration").takeIf { it.isNotBlank() }
+        val music = o.optString("music").takeIf { it.isNotBlank() }
         return ChartEntry(
             path = file.absolutePath,
             name = o.optString("name", file.nameWithoutExtension),
@@ -67,45 +168,19 @@ class ChartRepository(private val context: Context) {
                 else null
             },
             isZip = !file.isDirectory,
+            composer = o.optString("composer"),
+            illustrator = o.optString("illustrator"),
+            // info 里的路径是相对谱面根目录的；单文件谱面（.json / .pec）旁边就算有同名音频
+            // 也不一定对得上，直接不给，导出走无声视频。
+            musicPath = music?.let { rel ->
+                val root = if (file.isDirectory) file else file.parentFile
+                root?.let { File(it, rel).takeIf { f -> f.isFile }?.absolutePath }
+            },
+            offsetSec = o.optDouble("offset", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            // probeChart 的 JSON 是 camelCase（ChartInfo 上标了 rename_all）
+            previewStart = o.optDouble("previewStart", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
+            previewEnd = o.optDouble("previewEnd", Double.NaN).takeIf { it.isFinite() && it > 0 },
         )
-    }
-
-    /**
-     * 把 SAF 选中的文件导入成一份谱面。
-     *
-     * zip / pez 会解压到 `charts/<名字>/`；解压后如果 `info.yml` 还在下一层目录里，
-     * 就把那一层的内容上移 —— 不少资源包打包时多套了一层文件夹，引擎只认根目录。
-     */
-    fun importZip(uri: Uri): Result<ChartEntry> = runCatching {
-        val displayName = queryDisplayName(uri) ?: "import_${System.currentTimeMillis()}"
-        val baseName = displayName.substringBeforeLast('.').replace(Regex("""[\\/:*?"<>|]"""), "_")
-        val target = File(root, baseName)
-        if (target.exists()) target.deleteRecursively()
-        if (!target.mkdirs()) error("无法创建目录 $target")
-
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input.buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    // 防目录穿越：zip 里的 ../ 不能写到 charts/ 外面去。
-                    if (!name.contains("..")) {
-                        val out = File(target, name)
-                        if (entry.isDirectory) {
-                            out.mkdirs()
-                        } else {
-                            out.parentFile?.mkdirs()
-                            out.outputStream().use { zip.copyTo(it) }
-                        }
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
-            }
-        } ?: error("读不到选中文件")
-
-        flattenIfNested(target)
-        probe(target) ?: error("这份资源包里没有 info.yml / info.json")
     }
 
     /** 解压后只有一层子目录且里面才有 info.*，就把内容上移一层。 */
@@ -121,30 +196,4 @@ class ChartRepository(private val context: Context) {
 
     private fun hasInfo(dir: File): Boolean =
         File(dir, "info.yml").isFile || File(dir, "info.json").isFile
-
-    fun delete(entry: ChartEntry): Boolean {
-        val f = File(entry.path)
-        return if (f.isDirectory) f.deleteRecursively() else f.delete()
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) return c.getString(0)
-            }
-        }
-        return null
-    }
-
-    /** 从曲绘图里读缩略图；失败返回 null，界面画占位块。 */
-    fun loadIllustration(entry: ChartEntry, maxSize: Int = 512): android.graphics.Bitmap? {
-        val path = entry.illustrationPath ?: return null
-        return runCatching {
-            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeFile(path, opts)
-            var sample = 1
-            while (opts.outWidth / sample > maxSize || opts.outHeight / sample > maxSize) sample *= 2
-            android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
-        }.getOrNull()
-    }
 }

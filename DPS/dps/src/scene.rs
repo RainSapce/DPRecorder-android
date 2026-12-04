@@ -751,6 +751,27 @@ impl Main {
         (&mut self.scenes, &mut self.tm)
     }
 
+    /// 往栈顶压一层，等价于 `NextScene::Overlay`（会先记下被盖住那层的时间点）。
+    pub fn push_overlay(&mut self, mut scene: Box<dyn Scene>) -> Result<()> {
+        self.times.push(self.tm.now());
+        scene.enter(&mut self.tm, self.target_chooser.choose())?;
+        self.scenes.push(scene);
+        Ok(())
+    }
+
+    /// 整个场景栈换成单独一层（换谱 / 离线导出），时间轴归零。
+    pub fn set_scene(&mut self, mut scene: Box<dyn Scene>) -> Result<()> {
+        self.scenes.clear();
+        self.times.clear();
+        self.paused = false;
+        self.tm.reset();
+        self.tm.seek_to(0.);
+        scene.enter(&mut self.tm, self.target_chooser.choose())?;
+        self.scenes.push(scene);
+        self.last_update_time = self.tm.now();
+        Ok(())
+    }
+
     pub fn pause(&mut self) -> Result<()> {        self.paused = true;
         self.scenes.last_mut().unwrap().pause(&mut self.tm)
     }

@@ -13,11 +13,17 @@
 
 mod engine;
 mod export;
+/// 后台导出时用 pbuffer 顶住 EGL 上下文（窗口 surface 被系统销毁之后还要继续渲）。
+mod egl_pb;
+/// DPE 的工具能力（Malody 转谱等）：从桌面端 `DPR/src-tauri/src/dpe/` 搬过来的，
+/// 那一份只依赖 `dps::fs` / `anyhow` / `serde`，所以引擎宿主可以直接用同一套实现。
+mod dpe;
 
 use std::ffi::{c_void, CStr, CString};
 
 use dps::config::Config;
 use ndk_sys::{jboolean, jclass, jfloat, jint, jlong, jobject, jstring, JNIEnv};
+use serde_json::Value;
 use tracing::{error, info};
 
 // ─────────────────────────── miniquad 后端 ───────────────────────────
@@ -152,6 +158,61 @@ pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_installPanicHook(_: J
     dps::core::diag::set_hook(log_error);
 }
 
+/// 逐字段容错地解析配置。
+///
+/// 引擎 `Config` 是强类型 serde，任何一个字段类型不符都会让整份 `from_str` 失败，
+/// 调用方一旦回落 `Config::default()`，所有效果开关就变回默认 true —— 用户看到的就是
+/// 「开关关不掉」。这里先直接严格解析；失败时以默认配置序列化的 JSON 为底，把用户
+/// JSON 里能单独解析成功的字段逐条叠进去，坏字段跳过并写日志，保证其余设置照常生效。
+fn parse_config_lenient(text: &str) -> Config {
+    match serde_json::from_str::<Config>(text) {
+        Ok(cfg) => return cfg,
+        Err(err) => log_error(&format!("config 严格解析失败，转逐字段容错: {err}")),
+    }
+
+    let Ok(mut user) = serde_json::from_str::<Value>(text) else {
+        log_error("config 不是合法 JSON，整体回落默认值");
+        return Config::default();
+    };
+    let mut base = match serde_json::to_value(Config::default()) {
+        Ok(v) => v,
+        Err(_) => return Config::default(),
+    };
+    if (!user.is_object()) || (!base.is_object()) {
+        return Config::default();
+    }
+    // 按引擎字段的期望类型逐个测试：把「默认字段 + 单个用户字段」交给 serde 解析，
+    // 成功才接受，失败就丢弃该字段（并报出键名），避免一颗老鼠屎坏了一锅粥。
+    // 每轮都重新借用 base 的可变引用，用完立刻释放，才能 clone 整个 base 去做解析。
+    let accepted_keys: Vec<(String, Value)> = user
+        .as_object()
+        .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    for (key, user_value) in accepted_keys {
+        let original = {
+            let base_obj = base.as_object_mut().unwrap();
+            let prev = base_obj.get(&key).cloned();
+            base_obj.insert(key.clone(), user_value);
+            prev
+        };
+        if let Err(err) = serde_json::from_value::<Config>(base.clone()) {
+            log_error(&format!("config 字段 {key} 类型不符，已忽略: {err}"));
+            let base_obj = base.as_object_mut().unwrap();
+            match original {
+                Some(v) => { base_obj.insert(key, v); }
+                None => { base_obj.remove(&key); }
+            }
+        }
+    }
+    match serde_json::from_value::<Config>(base) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            log_error(&format!("config 容错合并后仍失败，回落默认值: {err}"));
+            Config::default()
+        }
+    }
+}
+
 /// 直接写 logcat。liblog 已经在 NEEDED 里，不用额外依赖。
 pub(crate) fn log_error(text: &str) {
     const ANDROID_LOG_ERROR: i32 = 6;
@@ -179,21 +240,17 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_loadChart(
     config_json: jstring,
     start: jfloat,
     end: jfloat,
+    native_ui: jboolean,
 ) {
     let path = jstring_owned(env, path);
     let config = if config_json.is_null() {
         None
     } else {
         let text = jstring_owned(env, config_json);
-        // 解析失败**不能**静默回落：整份 config 一旦丢掉，速度、音量、偏移、自动演示
-        // 会全部回到默认值，而界面上开关还是亮着的 —— 看起来就是「设置没用」。
-        match serde_json::from_str::<Config>(&text) {
-            Ok(config) => Some(config),
-            Err(err) => {
-                log_error(&format!("config JSON 解析失败（改用默认值）: {err} 原文: {text}"));
-                None
-            }
-        }
+        // 解析失败不能丢弃整份配置：一个字段类型不对就让所有效果开关回到默认 true，
+        // 表现就是「效果关不掉」。这里改成逐字段容错：以 Config::default() 序列化出的
+        // JSON 为底，把用户 JSON 里类型兼容的字段逐条叠上去，坏字段跳过并打日志。
+        Some(parse_config_lenient(&text))
     };
     let range = if start.is_nan() {
         None
@@ -206,6 +263,7 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_loadChart(
         mode: mode as i32,
         config,
         range,
+        native_ui: native_ui != 0,
     });
 }
 
@@ -229,6 +287,12 @@ pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_resume(_: JNIEnv, _: 
     engine::post(engine::Cmd::Resume);
 }
 
+/// 加载页退场期间的静默冻结：停时间轴与音乐，不弹暂停界面。
+#[no_mangle]
+pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_setHold(_: JNIEnv, _: jclass, hold: jboolean) {
+    engine::post(engine::Cmd::Hold(hold != 0));
+}
+
 #[no_mangle]
 pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_restart(_: JNIEnv, _: jclass) {
     engine::post(engine::Cmd::Restart);
@@ -249,21 +313,30 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_isRunning(_: J
     engine::is_running() as jboolean
 }
 
-/// 开始离线视频导出。`duration` 是谱面总时长（秒），用来算总帧数。
+/// 开始离线视频导出。`duration` 是谱面总时长（秒），用来算总帧数；
+/// `sfx_wav` 是打击音轨的落地路径（空串 / null 表示不生成按键音）。
 #[no_mangle]
-pub extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_startExport(
-    _: JNIEnv,
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_startExport(
+    env: JNIEnv,
     _: jclass,
     width: jint,
     height: jint,
     fps: jfloat,
     duration: jfloat,
+    sfx_wav: jstring,
 ) {
+    let sfx_wav = if sfx_wav.is_null() {
+        None
+    } else {
+        let path = jstring_owned(env, sfx_wav);
+        (!path.is_empty()).then_some(path)
+    };
     engine::post(engine::Cmd::Export {
         width: width as u32,
         height: height as u32,
         fps: fps as f64,
         duration: duration as f64,
+        sfx_wav,
     });
 }
 
@@ -348,7 +421,7 @@ fn deliver(json: &str) {
     }
 }
 
-unsafe fn string_from_java(s: jstring) -> String {
+pub(crate) unsafe fn string_from_java(s: jstring) -> String {
     if s.is_null() {
         return String::new();
     }
@@ -372,14 +445,14 @@ unsafe fn jstring_owned(_env: JNIEnv, s: jstring) -> String {
 
 /// 反向：把 Rust 字符串交给 Java。调用方自己负责在合适的地方用（本地引用会在
 /// 回到 Java 后由 ART 回收）。
-unsafe fn to_jstring(s: &str) -> jstring {
+pub(crate) unsafe fn to_jstring(s: &str) -> jstring {
     let env = miniquad::native::attach_jni_env();
     let c = CString::new(s).unwrap_or_default();
     ((**env).NewStringUTF.unwrap())(env, c.as_ptr())
 }
 
 /// 最小 JSON 字符串转义，与 `engine` 里那份同义（这里不能复用，模块是私有的）。
-fn json_str(s: &str) -> String {
+pub(crate) fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

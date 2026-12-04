@@ -50,7 +50,7 @@ fun TasksScreen(queue: ExportQueue, onTab: (String) -> Unit, onBatch: () -> Unit
     }
 
     Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        DprTopBar("任务", onTab)
+        DprTopBarTabs(Part.of("任务"), onTab)
         Column(
             Modifier
                 .weight(1f)
@@ -127,13 +127,14 @@ private fun TaskCard(
     onOpen: (ExportTask) -> Unit,
     stripWidth: Int,
 ) {
-    val (label, color) = when (task.status) {
-        ExportStatus.QUEUED -> "排队中" to Phi.TextCaption
-        ExportStatus.LOADING -> "装载中" to Phi.Accent
-        ExportStatus.RUNNING -> "导出中" to Phi.Accent
-        ExportStatus.DONE -> "完成" to Phi.Success
-        ExportStatus.FAILED -> "失败" to Phi.Error
-        ExportStatus.CANCELED -> "已取消" to Phi.TextCaption
+    val (label, color) = when {
+        task.status == ExportStatus.RUNNING && task.muxing -> "合并音频" to Phi.Accent
+        task.status == ExportStatus.QUEUED -> "排队中" to Phi.TextCaption
+        task.status == ExportStatus.LOADING -> "装载中" to Phi.Accent
+        task.status == ExportStatus.RUNNING -> "导出中" to Phi.Accent
+        task.status == ExportStatus.DONE -> "完成" to Phi.Success
+        task.status == ExportStatus.FAILED -> "失败" to Phi.Error
+        else -> "已取消" to Phi.TextCaption
     }
     val pct = if (task.total > 0) task.frame.toFloat() / task.total else 0f
     Column(
@@ -156,9 +157,16 @@ private fun TaskCard(
         )
         if (task.status == ExportStatus.RUNNING || task.status == ExportStatus.LOADING) {
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(progress = { pct }, modifier = Modifier.width(stripWidth.dp))
+            LinearProgressIndicator(
+                progress = { if (task.muxing) 1f else pct },
+                modifier = Modifier.width(stripWidth.dp),
+            )
             Text(
-                if (task.total > 0) "${task.frame}/${task.total} 帧" else "准备中…",
+                when {
+                    task.muxing -> "${task.total} 帧已完成，正在写入音轨"
+                    task.total > 0 -> "${task.frame}/${task.total} 帧"
+                    else -> "准备中…"
+                },
                 color = Phi.TextCaption,
                 fontSize = 10.sp,
             )

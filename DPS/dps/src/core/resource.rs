@@ -712,6 +712,11 @@ impl ParticleEmitter {
         self.emitter_square.draw(vec2(0., 0.), dt);
     }
 
+    /// 两套发射器当前存活的粒子总数（导出诊断用）。
+    pub fn live_count(&self) -> usize {
+        self.emitter.live_count() + self.emitter_square.live_count()
+    }
+
     /// 设置全局缩放，分别修正两套发射器的粒子基础尺寸
     /// # 参数
     /// - scale：外部全局缩放系数
@@ -1156,8 +1161,14 @@ impl Resource {
     /// 谱面这一帧该画到哪张缓冲。拖影时是专用累积缓冲的当前面，
     /// 否则沿用 `chart_target`（多重采样）或相机自带的渲染目标。
     pub fn chart_onto(&self) -> Option<macroquad::texture::RenderTarget> {
-        // 导出模式：直接渲到导出 FBO，跳过多重采样/拖影那套。
+        // 导出模式：谱面照旧画进 `chart_target`（有演出着色器时），演完再整块拷进导出 FBO。
+        // 直接画在导出 FBO 上的话，`Effect::render` 只能从 `chart_target` 里取「上一帧」，
+        // 而那张缓冲在导出时从没被写过 —— 成片里附加着色器（含 FXAA）等于没开。
+        // 没有 `chart_target`（没开附加着色器、单采样）时才退回直接画导出 FBO。
         if let Some(target) = self.export_target {
+            if let Some(chart) = &self.chart_target {
+                return Some(chart.output());
+            }
             return Some(target);
         }
         if let Some(target) = &self.keep_target {
@@ -1178,7 +1189,10 @@ impl Resource {
             return false;
         }
         self.last_vp = vp;
-        let vp = if self.config.low_resolution_mode {
+        // 导出时不减半：传进来的就是导出 FBO 的尺寸（用户选的分辨率），降采样没有意义，
+        // 更要紧的是 `chart_target` 必须和导出 FBO 同尺寸 —— 末尾那一趟 blit 是
+        // `glBlitFramebuffer` 的 1:1 拷贝（不缩放），尺寸不一致就只会拷进一个角落。
+        let vp = if self.config.low_resolution_mode && self.export_target.is_none() {
             (vp.0 / 2, vp.1 / 2, vp.2 / 2, vp.3 / 2)
         } else {
             vp
@@ -1208,6 +1222,9 @@ impl Resource {
         let aspect_ratio = self.config.aspect_ratio.unwrap_or(self.info.aspect_ratio);
         if self.info.force_aspect_ratio {
             self.aspect_ratio = aspect_ratio;
+            // 与下面的非强制分支一致：viewport 改了宽高比就必须同步改 zoom.y，
+            // 否则相机仍按旧的 zoom 投影，音符/判定线被横向拉伸成满屏白条。
+            self.camera.zoom.y = -self.aspect_ratio;
             self.camera.viewport = Some(viewport(aspect_ratio, vp));
         } else {
             self.aspect_ratio = aspect_ratio.min(vp.2 as f32 / vp.3 as f32);

@@ -17,8 +17,16 @@ sealed interface EngineEvent {
         val level: String,
     ) : EngineEvent
 
-    /** 资源加载完毕，判定开始跑。 */
-    data class Started(val duration: Float = 0f) : EngineEvent
+    /** 原版加载页已经压进引擎场景栈，可以开始显示引擎画面了。 */
+    data object LoadingPage : EngineEvent
+
+    /**
+     * 资源加载完毕，判定开始跑。
+     *
+     * @param duration 谱面时长（秒）
+     * @param offset   谱面偏移（秒）：视频第 0 秒对应音乐文件的第 `offset` 秒，混音轨时要拿它裁音乐
+     */
+    data class Started(val duration: Float = 0f, val offset: Float = 0f) : EngineEvent
 
     /** 每 100ms 一份的运行状态。 */
     data class Tick(val time: Float, val state: PlayState) : EngineEvent
@@ -93,7 +101,11 @@ object EngineEvents {
                 difficulty = o.optString("difficulty"),
                 level = o.optString("level"),
             )
-            "started" -> EngineEvent.Started(duration = o.optDouble("duration", 0.0).toFloat())
+            "started" -> EngineEvent.Started(
+                duration = o.optDouble("duration", 0.0).toFloat(),
+                offset = o.optDouble("offset", 0.0).toFloat(),
+            )
+            "loading_page" -> EngineEvent.LoadingPage
             "exited" -> EngineEvent.Exited
             "state" -> {
                 val d = o.getJSONObject("data")

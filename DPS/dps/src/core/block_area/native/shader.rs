@@ -435,12 +435,16 @@ fn load_block_material(disabled: bool, hover: bool, colored: bool) -> Result<Mat
             .replace("mediump", "highp");
     }
     if !hover {
-        fragment = fragment
-            .replace("uniform \tint _TouchPosCount;", "const int _TouchPosCount = 0;")
-            .replace(
-                "return texture2D(uAuxMasks, (floor(uv * size) + 0.5) / size).a;",
-                "return 0.0;",
-            );
+        fragment = fragment.replace("uniform \tint _TouchPosCount;", "const int _TouchPosCount = 0;");
+        // 与上游 phira-pro 一致：整函数替换，而不是依赖函数体内某一行的字面拼写。
+        // 单行替换一旦因格式变化失配，就会让完整的 hover SDF 常驻 GPU 寄存器 —— 这正是
+        // 触摸反馈「性能开销高」的根因。无触摸（autoplay / 纯导出）时彻底删掉采样。
+        if let Some(start) = fragment.find("float hoverSample(vec2 uv) {") {
+            if let Some(rel) = fragment[start..].find('}') {
+                let end = start + rel + 1;
+                fragment.replace_range(start..end, "float hoverSample(vec2 uv) { return 0.0; }");
+            }
+        }
     }
     let material = load_material(VERTEX, &fragment, params)?;
     for (name, value) in FLOATS {

@@ -3,6 +3,8 @@ package com.daogemm.dpr.ui
 import android.content.Intent
 import android.media.MediaCodecList
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,17 +27,24 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daogemm.dpr.engine.AppendantStore
 import com.daogemm.dpr.settings.GameSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** 设置页：上游 SettingsView 的常规项 + 游玩参数，DPR 直角深色风格。 */
@@ -60,6 +69,45 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
     val dataRoot = remember {
         context.getExternalFilesDir(null)?.absolutePath ?: context.filesDir.absolutePath
     }
+
+    // ── 资源包（appendant）列表 ──
+    // 目录里的 zip 由引擎按固定包名找（`dps::core::appendant`），这里只负责把用户下载的包
+    // 拷进去并点名缺哪个文件 —— 皮肤包缺一个文件 `ResourcePack::load` 就整包失败。
+    val scope = rememberCoroutineScope()
+    var packRefresh by remember { mutableStateOf(0) }
+    var packs by remember { mutableStateOf<List<AppendantStore.Pack>>(emptyList()) }
+    var pendingDelete by remember { mutableStateOf<AppendantStore.Pack?>(null) }
+    val packImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                withContext(Dispatchers.IO) { AppendantStore.import(context, uris) }
+                packRefresh++
+            }
+        }
+    }
+    LaunchedEffect(packRefresh) {
+        packs = withContext(Dispatchers.IO) { AppendantStore.list(context) }
+    }
+
+    pendingDelete?.let { pack ->
+        PhiDialog(
+            title = "删除资源包",
+            onDismissRequest = { pendingDelete = null },
+            actions = {
+                PhiDialogButton("取消", { pendingDelete = null })
+                PhiDialogButton("删除", {
+                    AppendantStore.remove(context, pack)
+                    pendingDelete = null
+                    packRefresh++
+                }, primary = true)
+            },
+        ) {
+            PhiDialogLine(
+                "从 appendant/ 里删除 ${pack.name}.zip？原文件不在别处，删掉就得重新导入。",
+                dim = false,
+            )
+        }
+    }
     val encoders = remember {
         val list = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { it.isEncoder }
         fun has(mime: String) = list.any { info ->
@@ -73,25 +121,25 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
     }
 
     if (confirmReset) {
-        AlertDialog(
-            shape = RectangleShape,
+        PhiDialog(
+            title = "重置设置",
             onDismissRequest = { confirmReset = false },
-            title = { Text("重置设置") },
-            text = { Text("恢复全部默认值？渲染面板的参数不会重置。") },
-            confirmButton = {
-                TextButton(onClick = {
+            actions = {
+                PhiDialogButton("取消", { confirmReset = false })
+                PhiDialogButton("重置", {
                     GameSettings.reset(context)
                     s = GameSettings.load(context)
                     (context as? com.daogemm.dpr.MainActivity)?.applyPreviewFullscreen()
                     confirmReset = false
-                }) { Text("重置") }
+                }, primary = true)
             },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("取消") } },
-        )
+        ) {
+            PhiDialogLine("恢复全部默认值？渲染面板的参数不会重置。", dim = false)
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        DprTopBar("设置", onTab)
+        DprTopBarTabs(Part.of("设置"), onTab)
         Column(
             Modifier
                 .weight(1f)
@@ -118,9 +166,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 SwitchRow("显示判定范围", "在判定线周围画出判定区", s.showJudgeRange) {
                     update { cur -> cur.copy(showJudgeRange = it) }
                 }
-                SwitchRow("自动演示", "引擎自动打完整首（AUTOPLAY）", s.autoplay) {
-                    update { cur -> cur.copy(autoplay = it) }
-                }
+                // 应用恒为 autoplay 自动渲染，手动打谱已移除，故不再提供该开关。
                 SwitchRow("低分辨率模式", "半分辨率渲染再放大，噪域卡顿时开启", s.lowResolution) {
                     update { cur -> cur.copy(lowResolution = it) }
                 }
@@ -137,7 +183,10 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 SwitchRow("打印错误到日志", "把引擎错误写入 logcat", s.printStderr) {
                     update { cur -> cur.copy(printStderr = it) }
                 }
-                SwitchRow("打印预览统计", "预览时显示帧率与耗时", s.printPreviewStats) {
+                SwitchRow("显示帧率", "游玩画面左上角显示 FPS", s.showFps) {
+                    update { cur -> cur.copy(showFps = it) }
+                }
+                SwitchRow("打印预览统计", "预览时显示时间/连击/分数/判定数", s.printPreviewStats) {
                     update { cur -> cur.copy(printPreviewStats = it) }
                 }
                 SwitchRow("列表默认展开", "谱面列表默认展开全部分组", s.listExpand) {
@@ -155,6 +204,55 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 DprButton("重置全部设置", { confirmReset = true })
             }
 
+            DprGroup("资源包（appendant）") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (packs.isEmpty()) "还没有资源包" else "已安装 ${packs.size} 个",
+                        color = Phi.TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DprButton("导入 zip", { packImporter.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) })
+                }
+                packs.forEach { pack ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(pack.display, color = Phi.Text, fontSize = 11.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    pack.kind.label,
+                                    color = if (pack.kind == AppendantStore.Kind.Skin) Phi.Accent else Phi.TextDimmed,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier
+                                        .border(1.dp, Phi.Border3, RectangleShape)
+                                        .padding(horizontal = 4.dp),
+                                )
+                                if (!pack.complete) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("缺 ${pack.missing.size} 项", color = Color(0xFFE07076), fontSize = 9.sp)
+                                }
+                            }
+                            Text(
+                                pack.name + " · " + pack.fileCount + " 项" +
+                                    if (pack.complete) "" else " · 缺 " + pack.missing.joinToString("、"),
+                                color = Phi.TextCaption,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            "删除",
+                            color = Phi.TextDimmed,
+                            fontSize = 10.sp,
+                            modifier = Modifier.clickable { pendingDelete = pack }.padding(horizontal = 6.dp),
+                        )
+                    }
+                }
+                Hint("支持 appendant.official / old / retri / rr（皮肤包）与 lava / water / spas / qzk / cp / message（演出包）。导入后皮肤在「渲染 → 资源包 → 资源包路径」里选，演出包按谱面自动取用；演出贴图是启动时缓存的，换包后重启应用生效。")
+                Hint("也可以直接把 zip 拷到 $dataRoot/appendant，文件名必须是 appendant.<名字>.zip。")
+            }
+
             DprGroup("DPR · 路径") {
                 PathRow("输出目录", "Movies/DPRecorder（系统相册）", "打开相册", {
                     runCatching {
@@ -168,7 +266,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 })
                 PathRow("临时目录", "$dataRoot/cache（应用缓存）", null, {})
                 PathRow("预设目录", "$dataRoot/configs", null, {})
-                PathRow("资源包目录", "$dataRoot/appendant", null, {})
+                PathRow("资源包目录", "$dataRoot/appendant（${packs.size} 个）", "刷新", { packRefresh++ })
                 PathRow("日志目录", dataRoot, null, {})
                 PathRow("FFmpeg", "系统内置 MediaCodec（无需 FFmpeg）", null, {})
                 InfoRow("AVC/H.264 编码器", if (encoders.first) "可用" else "不可用")

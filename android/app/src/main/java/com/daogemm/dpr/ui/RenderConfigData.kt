@@ -44,6 +44,8 @@ data class SectionDef(val id: String, val title: String, val fields: List<FieldD
 object RenderConfigData {
     private const val PREFS = "dpr_render_config"
     private const val KEY_VALUES = "values"
+    /** 配置结构版本：2 = 清掉早期调试留下的 6 秒结束时间。 */
+    private const val KEY_SCHEMA = "schema"
 
     private val resolutions = listOf(
         "1280x720", "1920x1080", "1620x1080", "1440x1080",
@@ -283,6 +285,9 @@ object RenderConfigData {
 
     val allFields: List<FieldDef> = renderSections.flatMap { it.fields } + chartInfoFields + chartSections.flatMap { it.fields }
 
+    /** 键 → 字段定义。toEngineJson 用它把输入框里可能残留的字符串强制转回引擎要的类型。 */
+    private val fieldByKey: Map<String, FieldDef> = allFields.associateBy { it.key }
+
     /** 键 → 值。包含 UI 槽位键（如 encoder、aspectWidth），不会原样发给引擎。 */
     val values: LinkedHashMap<String, Any> = LinkedHashMap()
 
@@ -301,7 +306,8 @@ object RenderConfigData {
 
     fun load(context: Context) {
         reset()
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_VALUES, null) ?: return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_VALUES, null) ?: return
         runCatching {
             val obj = JSONObject(raw)
             val keys = obj.keys()
@@ -310,12 +316,29 @@ object RenderConfigData {
                 if (values.containsKey(k)) values[k] = obj.get(k)
             }
         }
+        // v3 迁移：早期调试时把「渲染结束时间」写成了 6 秒并持久化了，导致导出只有 6 秒。
+        //
+        // v2 那次只把内存里的值清了、却顺手把 schema 标成了 2，JSON 里的 6 还留在盘上；
+        // 下次启动不再迁移，6 又读回来了 —— 所以一直「依旧 6 秒」。这次清完必须一起写盘。
+        if (prefs.getInt(KEY_SCHEMA, 1) < 3) {
+            listOf("playStartTime", "playEndTime", "previewStart", "previewEnd")
+                .forEach { values[it] = 0 }
+            val obj = JSONObject()
+            values.forEach { (k, v) -> obj.put(k, v) }
+            prefs.edit()
+                .putString(KEY_VALUES, obj.toString())
+                .putInt(KEY_SCHEMA, 3)
+                .apply()
+        }
     }
 
     fun save(context: Context) {
         val obj = JSONObject()
         values.forEach { (k, v) -> obj.put(k, v) }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_VALUES, obj.toString()).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_VALUES, obj.toString())
+            .putInt(KEY_SCHEMA, 3)
+            .apply()
     }
 
     /**
@@ -347,12 +370,35 @@ object RenderConfigData {
     /** 生成引擎 `Config` JSON。UI 槽位键做一次换算，颜色字符串换成 [r,g,b]。 */
     fun toEngineJson(base: JSONObject = JSONObject()): String {
         val out = JSONObject(base.toString())
+        // 引擎 Config 是强类型 serde：任何字段类型不对都会让**整份** JSON 解析失败，
+        // 进而回落 Config::default()（所有效果都是 true）——表现就是「开关关不掉」。
+        // 这里按字段定义把每个值强制转成引擎期望的类型，输入框里残留的字符串也不会漏过去。
         fun put(key: String, value: Any) {
             if (key in uiOnlyKeys) return
-            out.put(
-                key,
-                if (key in colorKeys && key !in stringColorKeys) hexToRgb(value as? String) else value,
-            )
+            val coerced: Any? = when {
+                // notecolor/hitcolor/linecolor 在引擎里是 `#RRGGBB` 字符串（非 Option），空串照传。
+                key in stringColorKeys -> value?.toString()?.trim().orEmpty()
+                // solidBg 是引擎里唯一 Option<[f32;3]>：为空必须传 null。
+                // 传 [1,1,1] 会铺满白底，而且让 renderBg 开关永远进不去（solid_bg 优先）。
+                key == "solidBg" -> {
+                    val s = value?.toString()?.trim().orEmpty()
+                    if (s.isEmpty()) JSONObject.NULL else hexToRgb(s)
+                }
+                // 其余颜色都是必填 [f32;3]，空串回退白色，绝不能传 null（否则整份解析失败）。
+                key in colorKeys -> hexToRgb(value as? String)
+                else -> when (fieldByKey[key]?.type) {
+                    is FieldType.Switch -> when (value) {
+                        is Boolean -> value
+                        else -> value.toString().equals("true", ignoreCase = true)
+                    }
+                    is FieldType.Number, is FieldType.Time -> when (value) {
+                        is Number -> value
+                        else -> value.toString().toDoubleOrNull() ?: 0.0
+                    }
+                    else -> value
+                }
+            }
+            out.put(key, coerced)
         }
         values.forEach { (k, v) -> put(k, v) }
 
@@ -382,6 +428,11 @@ object RenderConfigData {
             "16x多重采样" -> { out.put("sampleCount", 16); out.put("fxaa", false) }
             else -> { out.put("sampleCount", 8); out.put("fxaa", false) }
         }
+        // 安卓 GLES 的多重采样 FBO 在这个渲染管线上解析不出来：开 2x 以上时文字会变成
+        // 竖条纹、背景中间整块变黑（桌面端 GL 正常）。所以安卓一律单采样，抗锯齿交给
+        // FXAA（`fxaa` 仍在「抗锯齿」下拉里单独控制）。
+        out.put("sampleCount", 1)
+        out.put("fxaa", (values["antiAliasing"] as? String) == "FXAA (快速近似)")
         when (values["encoder"] as? String) {
             "高压缩 - HEVC/H.265" -> { out.put("hevc", true); out.put("mpeg4", false) }
             "快速 - MPEG4 (不推荐)" -> { out.put("hevc", false); out.put("mpeg4", true) }
@@ -406,11 +457,15 @@ object RenderConfigData {
             else -> out.put("challengeColor", "rainbow")
         }
         val dynamic = values["dynamicBitrateControl"] as? String != "关"
+        // 「加载界面」在引擎里叫 `enter_animation`（桌面端也是 `enter_animation = render_loading`）：
+        // 开 = 加载页多停 1 秒再向右滑出；关 = 装载完直接进谱面。
+        out.put("enter_animation", values["renderLoading"] != false)
         out.put("dynamicBitrateControl", dynamic)
         out.put("bitrate", values["quality"]?.toString() ?: "28")
         out.put("offset", ((values["offsetMs"] as? Number)?.toDouble() ?: 0.0) / 1000.0)
         out.put("judgeOffset", ((values["judgeOffset"] as? Number)?.toDouble() ?: 0.0) / 1000.0)
-        out.put("interactive", true)
+        // 应用定位为纯自动渲染工具：不再接受手动打谱，关闭交互触控。
+        out.put("interactive", false)
         out.put("renderUiPause", values["renderUiPause"] != false)
         out.put("renderUiCombo", values["renderUiCombo"] != false)
         out.put("renderUiScore", values["renderUiScore"] != false)
@@ -418,9 +473,8 @@ object RenderConfigData {
         out.put("renderUiDifficulty", values["renderUiDifficulty"] != false)
         out.put("renderUiLevel", values["renderUiLevel"] != false)
         out.put("renderUiBar", values["renderUiBar"] != false)
-        // 渲染面板没有 autoplay 开关，这里不能拿 null 当 false 覆盖设置页的值。
-        // 导出场景由 exportEngineJson() 显式置 true。
-        if (values.containsKey("autoplay")) out.put("autoplay", values["autoplay"] == true)
+        // 应用定位为纯自动渲染工具：始终开 autoplay，不再依赖手动打谱。
+        out.put("autoplay", true)
         // `speed` 在 UI 里是下拉字符串，引擎 `Config.speed` 是 f32。直接把字符串写进
         // JSON 会让 serde 解析整份配置失败，引擎回落默认值 —— 表现为「设置页所有开关
         // 都没用」。这里统一转成数字。
@@ -452,6 +506,37 @@ object RenderConfigData {
         val out = JSONObject(toEngineJson())
         out.put("autoplay", true)
         out.put("interactive", false)
+        return out.toString()
+    }
+
+    /**
+     * 装载某张谱面时要发给引擎的配置：工作配置 + 谱面自带的 `config.toml`。
+     *
+     * 谱面根上的配置会盖过用户当前的参数 —— 这是 DPE「生成谱面」的产物（谱面修改、
+     * 噪域播放器）生效的唯一途径，引擎自己完全不认识 `config.toml`。四个装载点
+     * （预览、游玩、单曲导出、批量导出）都走这里，避免有人漏掉。
+     */
+    fun engineJsonFor(chartPath: String, forExport: Boolean = false): String {
+        val base = if (forExport) exportEngineJson() else toEngineJson()
+        return com.daogemm.dpr.chart.ChartConfig.merge(base, chartPath)
+    }
+
+    /**
+     * 交互游玩 / 预览用的配置：在 [engineJsonFor] 基础上**恢复交互**。
+     *
+     * `interactive` 是引擎暂停界面的总开关：`game.rs` 里那三个图标（返回 / 重试 / 继续）
+     * 的命中测试整段包在 `if res.config.interactive` 里，为 false 时界面照样画出来、
+     * 但点不动 —— 这就是「暂停界面点不了」的根源。左上角那个常驻暂停图标同理。
+     *
+     * 导出不受影响：`Cmd::Export` 会自己把 `interactive` 按回 false 并隐藏暂停按钮，
+     * 所以放开它不会让出片的画面上多出工字条或者按钮。
+     *
+     * 必须在 `ChartConfig.merge` **之后**写：谱面自带的 `config.toml` 可能带着
+     * `interactive = false`（DPE 生成的谱面就是），先写会被它盖掉。
+     */
+    fun playEngineJsonFor(chartPath: String): String {
+        val out = JSONObject(engineJsonFor(chartPath))
+        out.put("interactive", true)
         return out.toString()
     }
 

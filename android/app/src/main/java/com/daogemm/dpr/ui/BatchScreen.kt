@@ -50,7 +50,7 @@ fun BatchScreen(
     val f = fps.toIntOrNull() ?: 60
 
     Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        DprTopBar("批量", onTab)
+        DprTopBarTabs(Part.of("批量"), onTab)
         Column(
             Modifier
                 .weight(1f)

@@ -7,6 +7,11 @@
     <!-- 游玩时的判定震动（可选，缺失时引擎静默跳过）。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 导出视频是长任务：靠前台服务把进程提成前台，切出去也不会被回收。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Android 13+ 的通知授权。targetSdk 28 下系统会直接放行，声明着以备将来。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- 引擎是 macroquad / OpenGL ES 3.0 渲染的。 -->
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="true" />
@@ -31,6 +36,90 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!--
+              「用 DPR 打开」/「分享到 DPR」。
+
+              谱面文件没有统一 MIME：`.pez` 是 zip、`.mcz` 也是 zip、`.mc` 是纯文本，
+              不同文件管理器报的 mime 五花八门。所以按两个维度各给一遍：
+                1) mime 是 zip 的（大多数情况）—— 一条 application/zip
+                2) 认扩展名 —— 每个后缀一条 pathPattern（mime 用 */*，靠路径区分）
+              分享菜单（SEND）拿不到可靠路径，只能按 mime 收，所以 zip/octet-stream 都列上。
+            -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/zip" />
+                <data android:scheme="content" android:mimeType="application/x-zip-compressed" />
+                <data android:scheme="file" android:mimeType="application/zip" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="content"
+                    android:host="*"
+                    android:mimeType="*/*"
+                    android:pathPattern=".*\\.pez" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="content"
+                    android:host="*"
+                    android:mimeType="*/*"
+                    android:pathPattern=".*\\.mcz" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="content"
+                    android:host="*"
+                    android:mimeType="*/*"
+                    android:pathPattern=".*\\.mc" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
+
+        <!--
+          渲染前台服务：只在导出期间存在，负责保活 + 通知栏进度。
+          见 `RenderService.kt`。
+        -->
+        <service
+            android:name=".RenderService"
+            android:exported="false" />
+
+        <!--
+          编辑器：由 Activity Embedding 安排成屏幕右边 3/4，主界面（草稿列表）留左边 1/4。
+          见 `SplitLayout.kt`。
+
+          `resizeableActivity` 必须为 true —— 关掉它，嵌入后端会直接拒绝把两个 Activity
+          放进同一个任务，编辑器就只能整屏盖上来。
+          `launchMode` 保持 standard：singleTask 会清任务栈，嵌入配不上对。
+          `configChanges` 与 MainActivity 一致，旋转时整棵树不重建（草稿状态还在 Compose 里）。
+        -->
+        <activity
+            android:name=".EditorActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|navigation|fontScale|locale|layoutDirection"
+            android:theme="@style/AppTheme" />
     </application>
 </manifest>

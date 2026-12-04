@@ -50,12 +50,9 @@ const AFTER_TIME: f64 = 0.7;
 
 // 暂停界面（`overlay_ui` 里 `tm.paused()` 那一段）的版式。
 //
-// 右下角一块**没有底色**的控件区，右边贴死，不画背景板：
-//   第 1 行  起止时间 ··············· 三个按键
-//   第 2 行  进度条（左 `<`、右 `>`、中 `|`，横贯整块）
-//   第 3 行  当前时间（左）      倍速滑条（右）
-// 时间轴只有练习 / 校准偏移模式有，倍速滑条只有练习模式有，
-// 所以普通 / 无重开 / 观赏模式下只会剩下三个按键。
+// 三枚按键改用 **Phira 原生**样式：全屏半透明黑底 + 屏幕正中横排
+// 「返回 / 重试 / 继续」图标（见 `prpr/src/scene/game.rs::overlay_ui`）。
+// 练习 / 校准偏移模式仍保留下面第 2、3 行的时间轴与倍速控件。
 //
 // ⚠️ 这套常量是 `overlay_ui` 的坐标空间：相机 `zoom: vec2(1., -asp2_chart)`，
 // 16:9 时可见范围 x ∈ [-1, 1]、y ∈ [-0.5625, 0.5625]，即 **960 px/单位**，
@@ -269,6 +266,13 @@ pub struct GameScene {
 
     state: State,
     pub last_update_time: f64,
+    /// 导出时上一帧的 `res.time`。
+    ///
+    /// 导出是「一次事件循环连渲几十帧、不等 vsync、能跑多快跑多快」，墙钟间隔与视频帧步长
+    /// 毫无关系（渲得快就是真实帧长的几分之一）。粒子的老化用的是 `dt`，如果拿墙钟算，
+    /// 打击特效就会按「渲染速度」而不是「视频时间」消散 —— 渲得越快活得越久，成片里
+    /// 打击特效糊在上面迟迟不消失。导出时改用相邻两帧的谱面时间差，等于固定 `1/fps`。
+    export_prev_time: Option<f64>,
     pause_rewind: PauseRewind,
     pause_first_time: f32,
 
@@ -278,6 +282,12 @@ pub struct GameScene {
     update_fn: Option<UpdateFn>,
 
     pub touch_points: Vec<(f32, f32)>,
+
+    /// 宿主要求的「静默冻结」：加载页甩出去的这段时间，时间轴与音乐都停住，
+    /// 但**不进暂停界面**（`tm.paused()` 那条路会画出暂停按钮那一排）。
+    ui_hold: bool,
+    /// 冻结时记下的时间点，解冻时 seek 回去，免得时间轴按真实时钟跳过去。
+    ui_hold_time: f64,
 
     /// 「雪降SP」特殊演出：已经跨过揭开伪装的那一刻（只用来给音量条起一次步）
     xuejiang_sp_revealed: bool,
@@ -369,6 +379,32 @@ macro_rules! reset_music_speed {
 
 
 impl GameScene {
+
+    /// 宿主的「静默冻结」：停住时间轴与音乐，但**不进暂停界面**。
+    ///
+    /// 加载页甩出去的那 1.4s 里谱面不该已经跑起来（否则第一拍被吃掉），而
+    /// `Scene::pause` 会在画面上画出暂停按钮那一排，不能拿来做这件事。
+    pub fn set_ui_hold(&mut self, hold: bool, tm: &mut TimeManager) -> Result<()> {
+        if hold {
+            if !self.ui_hold {
+                self.ui_hold = true;
+                self.ui_hold_time = tm.now();
+                self.music.pause()?;
+            }
+        } else if self.ui_hold {
+            self.ui_hold = false;
+            // 冻结期间真实时钟还在走，解冻时把时间轴与音乐都拨回冻结那一刻。
+            tm.seek_to(self.ui_hold_time);
+            self.music.seek_to(self.ui_hold_time)?;
+            // 冻结时已经把音乐暂停了；`Playing` 状态下没人会再调 `play()`，
+            // 不在这里续上的话音乐永远停着，时间也会被纠偏拉回 0。
+            if matches!(self.state, State::Playing) {
+                self.music.play()?;
+            }
+            self.last_update_time = tm.real_time();
+        }
+        Ok(())
+    }
     pub const BEFORE_TIME: f64 = 0.7;
     pub const BEFORE_DURATION: f64 = 1.2;
     pub const WAIT_AFTER_TIME: f64 = AFTER_TIME + 0.3;
@@ -687,6 +723,7 @@ impl GameScene {
 
             state: State::Starting,
             last_update_time: 0.,
+            export_prev_time: None,
             pause_rewind: PauseRewind {
                 time: None,
                 duration: None,
@@ -700,6 +737,8 @@ impl GameScene {
             update_fn,
 
             touch_points: Vec::new(),
+            ui_hold: false,
+            ui_hold_time: 0.,
 
             xuejiang_sp_revealed: false,
             xuejiang_sp_note_times,
@@ -798,6 +837,133 @@ impl GameScene {
         self.res.config.volume_sfx = sfx.clamp(0., 1.);
         let amplifier = music * if crate::ext::audio_silent() { 0. } else { 1. };
         self.music.set_amplifier(amplifier).ok();
+    }
+
+    // ------------------------------------------------------------------
+    // 离线导出（`dps-android::engine::Cmd::Export`）
+    // ------------------------------------------------------------------
+
+    /// 导出前的准备：把场景直接拉到「正在游玩」，并把时钟对齐到谱面第 0 秒。
+    ///
+    /// 正常进场是 `Starting`（1.2s 入场动画）→ `BeforeMusic`（等谱面 offset 走完）→ `Playing`，
+    /// 这整段时间里谱面时间是钉死的（`State::Starting` 那一支直接返回
+    /// `exercise_range.start`）。导出是逐帧拨时钟照着这条路走的话，成片开头就会多出一段
+    /// 静止的入场画面 —— 手机上是 `BEFORE_DURATION`(1.2s) 加上谱面 offset，常见 2.5s 左右；
+    /// 后面整条谱面被顶后这么多，结尾又会撞进 `State::Ending` 的收场淡出。
+    ///
+    /// 这里跳过前两个状态、关掉入场折叠，并清掉 `disable_hit_fx`（打击特效 + 打击音效的
+    /// 总闸，`judge.rs` 里那三处 `if note.time >= play_start_time && !res.disable_hit_fx`
+    /// 全靠它 —— 它一直为 true 就是「成片没有打击特效、也没有按键音」）。
+    ///
+    /// `offset` 传 [`Self::export_offset`]：`res.time = tm.now() - offset`，所以时钟要拨到
+    /// `t + offset`，`res.time` 才正好等于视频时刻 `t`。
+    pub fn prepare_export(&mut self, tm: &mut TimeManager, offset: f64) {
+        self.state = State::Playing;
+        self.res.alpha = 1.;
+        self.first_in = false;
+        // 谱面与判定退回 0 秒。`loadChart` 到 `startExport` 之间引擎会空跑若干帧（宿主还在
+        // 起编码器），那段时间谱面时间往前走、已经判过的音符会被 `JudgeLine::update` 从
+        // `update_order` 里**永久剔除** —— 不退回的话成片里那些按键根本不画，判定也对不上。
+        // 这里不走 `rewind!`：那个宏会顺手把 `disable_hit_fx` 打开并挂一段静音倒计时，
+        // 成片头一两秒的打击特效与打击音就又没了。
+        self.chart.rewind_to(0.);
+        self.judge.rewind_to(&self.chart, 0.);
+        self.bad_notes.clear();
+        self.pause_rewind = PauseRewind { time: None, duration: None, dim: false };
+        self.res.disable_hit_fx = false;
+        // 入场折叠 / 界面侧滑这些动画在成片里没有意义，还会让前几帧的谱面被横向压缩。
+        self.res.config.enter_animation = false;
+        // 「自动校时」会拿音乐播放位置去拽时钟。导出时音乐根本不放（`audio_silent`），
+        // 留着它 `tm.update(music_position)` 会把时间一直钉在 0，整条片子就是一张静止画。
+        tm.adjust_time = false;
+        tm.reset();
+        tm.seek_to(offset);
+        self.last_update_time = tm.real_time();
+        self.export_prev_time = Some(0.);
+        self.res.time = 0.;
+    }
+
+    /// 导出时 `res.time` 与 `tm.now()` 的差（谱面偏移，秒）：`res.time = tm.now() - offset`。
+    ///
+    /// 视频第 0 秒对应 `res.time` 0，也就对应音乐文件的第 `offset` 秒 —— 混音轨时要拿它
+    /// 去裁音乐（`AudioMux` 的 `startSec`），否则音画会差一个 offset。
+    pub fn export_offset(&self) -> f64 {
+        self.offset()
+    }
+
+    /// 把谱面里每个按键的音头离线铺成一条 f32 立体声轨（交错），给导出混进视频音轨。
+    ///
+    /// 桌面端是同一套做法（`DPR/src-tauri/src/render.rs` 的 `output_sfx`）：按键音不能靠
+    /// 实时播放去录 —— 离线导出比实时快得多，实时出声根本对不上帧。这里按谱面时间采样
+    /// 按键音素材（`click` / `drag` / `flick` / 谱面自带的自定义音效）直接叠加：
+    ///
+    /// * 时间轴与画面一致：第 0 个采样 = 视频第 0 秒 = `res.time` 0；
+    /// * 素材采样率不一定是 48kHz（自制材质包常见 44.1kHz），逐采样线性重采样；
+    /// * 音量取 `config.volume_sfx`，与游玩时听到的一致；
+    /// * `duration` 之后的部分直接丢弃（素材尾巴会被截掉，不影响听感）。
+    pub fn render_hitsound_track(&self, duration: f64, sample_rate: u32) -> Vec<f32> {
+        let sr = sample_rate.max(1) as f64;
+        let frames = ((duration.max(0.) * sr).ceil() as usize).saturating_add(1);
+        let mut out = vec![0f32; frames * 2];
+        let cfg = &self.res.config;
+        if cfg.volume_sfx <= 1e-2 {
+            return out;
+        }
+        let gain = cfg.volume_sfx;
+        // 视频第 0 秒 = `res.time` 0：`prepare_export` 把时钟拨到 `offset`（`res.time = tm.now() - offset`），
+        // 导出循环再按 `t + offset` 逐帧拨表，所以 `res.time` 就等于视频时刻。而 `note.time`
+        // 正是按 `res.time` 判定的，按键音**直接落在 `note.time` 上**即可 —— 不要再加 `offset`
+        // （那会让整条打击音轨相对画面整体偏移一个谱面偏移量）。
+        for line in &self.chart.lines {
+            for note in &line.notes {
+                if note.fake {
+                    continue;
+                }
+                let clip = match &note.hitsound {
+                    crate::judge::HitSound::None => continue,
+                    crate::judge::HitSound::Click => &self.res.res_pack.sfx_click,
+                    crate::judge::HitSound::Flick => &self.res.res_pack.sfx_flick,
+                    crate::judge::HitSound::Drag => &self.res.res_pack.sfx_drag,
+                    crate::judge::HitSound::Custom(name) => match self.chart.hitsounds.get(name) {
+                        Some(clip) => clip,
+                        None => continue,
+                    },
+                };
+                let pos = note.time;
+                if pos < 0. {
+                    continue;
+                }
+                let base = (pos * sr).ceil() as usize;
+                if base >= frames {
+                    continue;
+                }
+                let clip_rate = clip.sample_rate().max(1) as f64;
+                let src = clip.frames();
+                if src.is_empty() {
+                    continue;
+                }
+                // 目标采样数 = 素材时长 × 目标采样率（线性重采样，音高不变）。
+                let n = ((src.len() as f64 / clip_rate) * sr).ceil() as usize;
+                let step = clip_rate / sr;
+                for i in 0..n {
+                    let dst = base + i;
+                    if dst >= frames {
+                        break;
+                    }
+                    let sp = i as f64 * step;
+                    let si = sp as usize;
+                    let frac = (sp - si as f64) as f32;
+                    let Some(a) = src.get(si) else { break };
+                    let (l, r) = match src.get(si + 1) {
+                        Some(b) => (a.0 + (b.0 - a.0) * frac, a.1 + (b.1 - a.1) * frac),
+                        None => (a.0, a.1),
+                    };
+                    out[dst * 2] += l * gain;
+                    out[dst * 2 + 1] += r * gain;
+                }
+            }
+        }
+        out
     }
 
     /// 编辑器预览宿主用的热重载：原地换成新解析出来的谱面，不重建窗口、不重建场景。
@@ -1558,39 +1724,52 @@ impl GameScene {
             }
         }
         if tm.paused() {
-            // 暂停界面 = 右下角一块控件区，右边贴死，**不画底色板**：
-            //   第 1 行  起止时间（左） + 三个按键（右）
-            //   第 2 行  进度条（横贯整块，左 `<` 右 `>` 中 `|`）
-            //   第 3 行  当前时间（左） + 倍速滑条（右）
-            // 没有时间轴的模式只剩三个按键。
+            // Phira 原生暂停界面：全屏半透明黑底 + 屏幕正中横排三个图标
+            // （返回 / 重试 / 继续），与 prpr/src/scene/game.rs::overlay_ui 一致。
+            // 练习模式把图标上移，给下方的练习面板让位。
             let exercise = matches!(self.mode, GameMode::Exercise);
             let has_timeline = matches!(self.mode, GameMode::Exercise | GameMode::TweakOffset);
-
-            // 第 1 行右半：三个按键，整行右对齐、字形高度统一（见 `draw_pause_icon`）。
+            let h = 1. / res.aspect_ratio;
+            draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., 0.6 * res.alpha));
+            let o = if exercise { -0.3 } else { 0. };
+            let s = 0.06;
+            let w = 0.05;
             let no_retry = self.mode == GameMode::NoRetry;
-            let ix0 = UI_ICON_ROW_X;
-            let ix1 = ix0 + UI_ICON_W_BACK + UI_ICON_GAP;
-            let ix2 = ix1 + UI_ICON_W_RETRY + UI_ICON_GAP;
-            let iy = UI_ROW_Y - UI_ICON_H / 2.;
-            draw_pause_icon(*res.icon_back, ix0, iy, c, UI_ICON_SRC_BACK, UI_ICON_H);
-            draw_pause_icon(*res.icon_retry, ix1, iy, if no_retry { semi_white(res.alpha * 0.6) } else { c }, UI_ICON_SRC_RETRY, UI_ICON_H);
-            draw_pause_icon(*res.icon_resume, ix2, iy, c, UI_ICON_SRC_RESUME, UI_ICON_H);
+            let retry_color = if no_retry { semi_white(res.alpha * 0.4) } else { c };
+            draw_texture_ex(
+                *res.icon_back,
+                -s * 3. - w,
+                -s + o,
+                c,
+                DrawTextureParams {
+                    dest_size: Some(vec2(s * 2., s * 2.)),
+                    ..Default::default()
+                },
+            );
+            let r = Rect::new(0., o, 0., 0.).feather(s);
+            ui.fill_rect(r, (*res.icon_retry, r.feather(0.02), ScaleType::Fit, retry_color));
+            draw_texture_ex(
+                *res.icon_resume,
+                s + w,
+                -s + o,
+                c,
+                DrawTextureParams {
+                    dest_size: Some(vec2(s * 2., s * 2.)),
+                    ..Default::default()
+                },
+            );
             if res.config.interactive {
                 let mut clicked = None;
-                let centers = [
-                    (Point::new(ix0 + UI_ICON_W_BACK / 2., UI_ROW_Y), -1),
-                    (Point::new(ix1 + UI_ICON_W_RETRY / 2., UI_ROW_Y), 0),
-                    (Point::new(ix2 + UI_ICON_W_RESUME / 2., UI_ROW_Y), 1),
-                ];
                 for touch in Judge::get_touches(1.0, res.config.low_resolution_mode) {
                     if touch.phase != TouchPhase::Started {
                         continue;
                     }
                     let p = touch.position;
                     let p = Point::new(p.x, p.y);
-                    for (ct, i) in centers {
+                    for i in -1..=1 {
+                        let ct = Point::new((s * 2. + w) * i as f32, o);
                         let d = p - ct;
-                        if d.x.abs() <= UI_ICON_HIT && d.y.abs() <= UI_ICON_HIT {
+                        if d.x.abs() <= s && d.y.abs() <= s {
                             clicked = Some(i);
                             break;
                         }
@@ -1963,8 +2142,8 @@ fn hex_to_color(hex: &str, fallback: Color) -> Color {
     }
     match u8::from_str_radix(&hex[0..2], 16) {
         Ok(r) => {
-            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(fallback.g as u8 * 255);
-            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(fallback.b as u8 * 255);
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or((fallback.g * 255.) as u8);
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or((fallback.b * 255.) as u8);
             Color::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.0)
         }
         Err(_) => fallback,
@@ -2052,6 +2231,10 @@ impl Scene for GameScene {
     }
 
     fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
+        // 宿主的静默冻结（见 `set_ui_hold`）：音乐已暂停、时间不计，画面维持当前这一帧。
+        if self.ui_hold {
+            return Ok(());
+        }
         let time = tm.now();
         self.res.audio.recover_if_needed()?;
         if matches!(self.state, State::Playing) && time < self.res.track_length {
@@ -2384,15 +2567,29 @@ impl Scene for GameScene {
             res.config.chart_ratio
         };
 
-        if res.update_size(ui.viewport) || self.mode == GameMode::View {
+        // 导出时 `update_size` 必须按导出 FBO 的尺寸算，否则 `camera.viewport` 与
+        // `aspect_ratio` 都来自窗口尺寸，谱面只画进导出画布左上角那块窗口大小的区域，
+        // 其余全是背景 —— 典型的「显示区域错误」。非导出仍传窗口尺寸（其内部再按
+        // low_resolution_mode 减半），不能传已经减半的 ui_viewport，避免二次减半。
+        let size_for_camera = res
+            .export_target
+            .map(|t| (0, 0, t.texture.width() as i32, t.texture.height() as i32))
+            .unwrap_or(ui.viewport);
+        if res.update_size(size_for_camera) || self.mode == GameMode::View {
             set_camera(&res.camera);
         }
 
+        let trail = res.config.preserve_framebuffer;
         // 拖影下画面留残影，抗锯齿既拿不到残影又要多算一遍，
         // 所以拖影里 `sample_count` 一律当 1 用（`Resource::update_size` 也不再建
         // 多重采样那张 `chart_target`）。
-        let trail = res.config.preserve_framebuffer;
-        let msaa = res.config.sample_count > 1 && !trail && !res.export_target.is_some();
+        //
+        // 导出**保留**多重采样：走的就是播放时那条 `chart_target` 管线（画进多重采样 FBO →
+        // `Chart::render` 末尾 `blit()` 解析 → 附加着色器乒乓 → 整块搬进导出 FBO），
+        // 成片才有和播放一致的抗锯齿。早先把导出排除在 msaa 之外，`Chart::render` 末尾那次
+        // `blit()` 就会把直接画在 `output()` 上的整帧解析成多重采样 FBO 里的空白内容 ——
+        // 画面全黑。
+        let msaa = res.config.sample_count > 1 && !trail;
 
         // 导出模式：画面渲到导出 FBO，视口按 FBO 尺寸算。
         let exporting = res.export_target.is_some();
@@ -2409,9 +2606,11 @@ impl Scene for GameScene {
         let vp = res.camera.viewport.unwrap_or(ui_viewport);
         // 拖影：准备一张离屏累积缓冲（按窗口那一块建，与 `chart_target` 同尺寸）。
         // 不能直接靠屏幕——窗口的缓冲是交换链，上一帧的内容留不住。
+        let mut trail_fresh = false;
         if trail {
             let fresh = res.keep_target.as_ref().map(|it| it.dim())
                 != Some((ui_viewport.2 as u32, ui_viewport.3 as u32));
+            trail_fresh = fresh;
             res.ensure_keep_target((ui_viewport.2 as u32, ui_viewport.3 as u32));
             if fresh {
                 // 刚建出来的缓冲内容未定义，先刷成黑的，免得第一帧闪出一片杂质。
@@ -2442,44 +2641,31 @@ impl Scene for GameScene {
         let asp2_ui_window = ui_viewport.3 as f32 / ui_viewport.2 as f32;
 
         // 拖影画进累积缓冲（单采样纹理），不走 `chart_target` 那张多重采样 FBO。
-        let chart_onto = if exporting {
-            res.export_target
-        } else if trail {
+        // 导出时也一样：先累积再整块拷到导出 FBO，否则导出 FBO 会跨帧累积、
+        // 残影只增不减，成片就是一路糊成白条的「拖影 bug」。
+        //
+        // 非拖影时导出与播放走**完全相同**的一张目标（`chart_target`，多重采样时先画进
+        // `input()`，`Chart::render` 末尾解析到 `output()`），只有「无处可画」时的兜底不同：
+        // 导出退到导出 FBO、播放退到屏幕。这样附加着色器（`Effect::render` 只认
+        // `chart_target`）在成片里才真正生效。
+        let chart_onto = if trail {
             res.keep_target.as_ref().map(|it| it.output())
         } else {
             res.chart_target
                 .as_ref()
                 .map(|it| if msaa { it.input() } else { it.output() })
-                .or(res.camera.render_target)
+                .or(if exporting { res.export_target } else { res.camera.render_target })
         };
 
         let h = 1. / res.aspect_ratio;
-        // 累积缓冲不会自己留住内容（实测不显式拷贝的话每帧都是空的），
-        // 所以「不清除帧缓冲」只能靠每帧把上一帧显式铺回来。
-        let last_frame = if trail {
+        // 累积缓冲不会自己留住内容（实测不显式拷贝的话每帧都是空的），所以「不清除帧缓冲」
+        // 只能靠每帧把上一帧显式铺回来。这里先记下上一帧的纹理，等背景铺完再叠上去 ——
+        // 顺序很关键：背景在下、残影在上，拖影才不会把背景一起抹掉。
+        let last_frame = if trail && !trail_fresh {
             res.keep_target.as_ref().and_then(|it| it.old_opt())
         } else {
             None
         };
-        if let Some(last) = last_frame {
-            set_camera(&Camera2D {
-                // 渲染目标里的纹理与屏幕坐标上下相反（GL 的 framebuffer 原点在左下），
-                // 所以往回铺时要**再翻一次**：这里 y 用正的，才能和本帧画上去的内容对齐。
-                zoom: vec2(1., 1.),
-                render_target: chart_onto,
-                ..Default::default()
-            });
-            draw_texture_ex(
-                last.texture,
-                -1.,
-                -1.,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(2., 2.)),
-                    ..Default::default()
-                },
-            );
-        }
 
         set_camera(&Camera2D {
             zoom: vec2(1., -asp2_window),
@@ -2496,11 +2682,40 @@ impl Scene for GameScene {
         // `draw_background` 里那层 0.5 黑色压暗 —— 要的就是这个颜色本身。
         // 它不看 `render_bg`：噪域谱面自带的 `config.toml` 会把 `render_bg` 关掉，
         // 要是跟着一起关，用户填的底色就永远不出来了。
+        //
+        // 拖影模式下**也要每帧重铺**：只铺第一帧的话，累积缓冲里就只剩判定线与按键，
+        // 背景在建立缓冲之后就再也没画过 —— 预览和成片都是纯黑底（原来的 bug）。
         if let Some(c) = res.config.solid_bg {
             let top = 1. / screen_aspect();
             draw_rectangle(-1., -top, 2., top * 2., Color::new(c[0], c[1], c[2], res.alpha));
         } else if res.config.render_bg && !crate::core::message_sp::background_hidden(res) {
             draw_background(*res.background, res.config.render_bg_dim);
+        }
+
+        // 「只保留最近几帧的残影」：上一帧按 (1-fade) 的透明度铺回来。
+        // 以前是「整块不透明拷贝 + 再盖一层黑」，透明度一旦不足就会把背景整块盖掉；
+        // 改成真正的 alpha 混合后，残影在背景上自然消退。
+        // 按帧时间折算成「60fps 下每帧衰减 45%」，高刷屏上残影长度保持一致。
+        if let Some(last) = last_frame {
+            let dt = get_frame_time().clamp(1. / 240., 1. / 15.);
+            let fade = 1. - 0.45f32.powf(dt * 60.);
+            set_camera(&Camera2D {
+                // 渲染目标里的纹理与屏幕坐标上下相反（GL 的 framebuffer 原点在左下），
+                // 所以往回铺时要**再翻一次**：这里 y 用正的，才能和本帧画上去的内容对齐。
+                zoom: vec2(1., 1.),
+                render_target: chart_onto,
+                ..Default::default()
+            });
+            draw_texture_ex(
+                last.texture,
+                -1.,
+                -1.,
+                Color::new(1., 1., 1., 1. - fade),
+                DrawTextureParams {
+                    dest_size: Some(vec2(2., 2.)),
+                    ..Default::default()
+                },
+            );
         }
 
         if res.config.render_bg_dim && res.config.chart_ratio >= 1. {
@@ -2614,11 +2829,33 @@ impl Scene for GameScene {
         self.gl.quad_gl.render_pass(res.chart_onto().map(|it| it.render_pass));
 
         self.bad_notes.retain(|dummy| dummy.render(res));
-        let t = tm.real_time();
-        let dt = (t - std::mem::replace(&mut self.last_update_time, t)) as f32;
-        if res.config.particle {
-            res.emitter.draw(dt);
-        }
+        // 粒子按 `dt` 老化。导出时不能用墙钟：导出连渲几十帧不等 vsync，渲得比实时快，
+        // 墙钟 dt 就会小于视频帧步长，打击特效在成片里消散得比正常播放慢一截（渲得越快越慢）。
+        // 改用相邻两帧的谱面时间差，正好是 `1/fps`，与视频时间一致。
+        // 上限 0.2s 兜住「某一帧卡了很久」的情况，避免粒子被一次性跳掉。
+        let dt = if res.export_target.is_some() {
+            let prev = std::mem::replace(&mut self.export_prev_time, Some(res.time));
+            (res.time - prev.unwrap_or(res.time)).clamp(0., 0.2) as f32
+        } else {
+            let t = tm.real_time();
+            (t - std::mem::replace(&mut self.last_update_time, t)) as f32
+        };
+        // 导出 + 非拖影 + 2K 以上：不把粒子画进 `chart_target`。这个分辨率下
+        // `chart_target` 的多重采样 FBO / 附加着色器乒乓缓冲会在帧末换面，刚画进去的
+        // 粒子会被当成「上一帧」换掉，成片里就完全看不到点击特效。这里记下 dt，
+        // 等整帧 blit 进导出 FBO 之后直接画进导出 FBO（见帧末）。
+        // 1080P 及以下保持原路径，避免无谓地改变已被验证正常的成片。
+        let high_res_export = exporting
+            && !trail
+            && res.export_target.map(|t| t.texture.height() >= 1440.0).unwrap_or(false);
+        let deferred_particle_dt = if res.config.particle && high_res_export {
+            Some(dt)
+        } else {
+            if res.config.particle {
+                res.emitter.draw(dt);
+            }
+            None
+        };
 
         if !res.no_effect {
             set_camera(&Camera2D {
@@ -2726,6 +2963,56 @@ impl Scene for GameScene {
         // 拖影的噪域与屏幕进水补画在拷屏之后（累积缓冲不能被它们污染），画完即弃。
                 let noise_on_screen = trail;
 
+        // 导出 + 拖影：累积缓冲是这一帧的成品，整块 blit 进导出 FBO 供读回。
+        if trail {
+            if let (Some(keep), Some(export)) = (self.res.keep_target.as_ref(), self.res.export_target) {
+                self.gl.flush();
+                let src = crate::core::internal_id(keep.output());
+                let dst = crate::core::internal_id(export);
+                let dim = keep.dim();
+                crate::core::copy_fbo(src, dst, dim);
+            }
+        } else if let (Some(chart), Some(export)) =
+            (self.res.chart_target.as_ref(), self.res.export_target)
+        {
+            // 导出 + 非拖影：这一帧整帧画在 `chart_target` 上（附加着色器要拿它当乒乓缓冲，
+            // 见 `Resource::chart_onto`），画完必须整块搬进导出 FBO —— `glReadPixels` 只读
+            // 导出 FBO，不搬的话读到的永远是空的 / 上一帧的陈旧内容。
+            self.gl.flush();
+            let src = crate::core::internal_id(chart.output());
+            let dst = crate::core::internal_id(export);
+            // `copy_fbo` 是「同一块矩形 src→dst」，不做缩放，所以取两者较小的尺寸，
+            // 免得有人把 `chart_target` 建成别的分辨率时越界（正常路径下两者相等）。
+            let (cw, ch) = chart.dim();
+            let ew = export.texture.width() as u32;
+            let eh = export.texture.height() as u32;
+            let dim = (cw.min(ew), ch.min(eh));
+            if !crate::core::copy_fbo(src, dst, dim) {
+                // 只可能出现在格式/尺寸对不上时（GL 会拒收整次 blit，画面直接全黑）。
+                // 平时不打印，真出现「成片全黑」时这条能一眼定位。
+                crate::diag!("export blit FAILED: chart {cw}x{ch} -> export {ew}x{eh}");
+            }
+        }
+        // 导出 + 非拖影：谱面整帧已经 blit 进导出 FBO，这里把打击特效直接补画到导出 FBO。
+        // 不再经过 `chart_target` / 附加着色器的乒乓缓冲，2K/4K 下也不会被换面吃掉。
+        // 相机用谱面那一趟的 zoom / viewport / rotation，位置与正常播放一致。
+        if let Some(dt) = deferred_particle_dt {
+            if let Some(export) = self.res.export_target {
+                set_camera(&Camera2D {
+                    zoom: chart_zoom,
+                    viewport: chart_viewport,
+                    rotation: angle.to_degrees(),
+                    render_target: Some(export),
+                    ..Default::default()
+                });
+                self.gl.quad_gl.render_pass(Some(export.render_pass));
+                if self.res.time < 0.02 {
+                    crate::diag!("export particle pass: t={:.3} live={}", self.res.time, self.res.emitter.live_count());
+                }
+                self.res.emitter.draw(dt);
+                self.gl.flush();
+            }
+        }
         // 拖影要把累积缓冲整块拷到屏幕。
         let copy_target = if self.res.export_target.is_some() {
             None

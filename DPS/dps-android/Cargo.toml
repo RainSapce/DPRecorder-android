@@ -28,5 +28,10 @@ libc = "0.2"
 nalgebra = "*"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_yaml = "0.9"
 tracing = "0.1.37"
 tokio = { version = "1.23", features = ["rt-multi-thread"] }
+# 噪域播放器的谱面包需要边生成边压缩（谱面 JSON 有几十 MB，不能先落盘再打包）
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 视频探测那一段还在用（噪域的 VideoMeta / 以后可能的容器探测）
+regex = "1"

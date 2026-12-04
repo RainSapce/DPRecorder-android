@@ -1,11 +1,14 @@
-//! 离线视频导出：离屏 FBO 逐帧渲染 + glReadPixels + RGBA→I420 + JNI 回调。
+//! 离线视频导出：离屏 FBO 逐帧渲染 + glReadPixels + RGBA→NV12 + JNI 回调。
 //!
 //! **多线程管线**：GL 线程只做「渲染 → glReadPixels → 投递」，颜色转换 + JNI
 //! 回调交给后台工作线程；转换内部再按 2 行块拆到多核并行。三段流水线重叠，
 //! 导出吞吐显著提升。
 //!
-//! 坐标系：glReadPixels 的原点在左下角，视频要左上角 → 逐行翻转在 `rgba_to_i420`
-//! 里顺手做掉，不额外占一趟缓冲。
+//! 输出格式是 **NV12**（Y 平面 + 交错的 UV），不是 I420：Android 的 MediaCodec
+//! 配 `COLOR_FormatYUV420Flexible` 之后绝大多数编码器要的就是半平面布局，
+//! 直接给交错数据，Kotlin 那边就能整行 `put` 进输入 Image，省掉一次逐像素重排。
+//!
+//! 坐标系：glReadPixels 的原点在左下角，视频要左上角 → 逐行翻转在转换里顺手做掉。
 
 use std::ffi::CString;
 use std::os::raw::c_void;
@@ -61,13 +64,31 @@ impl ExportState {
         let worker = thread::Builder::new()
             .name("dpr-export-convert".into())
             .spawn(move || {
-                // I420 输出缓冲只分配一次，整段导出复用。
+                // NV12 输出缓冲只分配一次，整段导出复用。
                 let yuv_len = (w * h * 3 / 2) as usize;
                 let mut yuv = vec![0u8; yuv_len];
+                // 分段耗时统计：导出慢的时候先看这行，能分清是「转换」吃掉了
+                // CPU，还是「JNI + 硬件编码」把线程堵住了。
+                let (mut conv_ms, mut enc_ms, mut stat) = (0f64, 0f64, 0u32);
                 while let Ok(job) = job_rx.recv() {
                     let ConvertJob { rgba, frame, total, width, height } = job;
-                    rgba_to_i420_flipped_parallel(&rgba, &mut yuv, width, height);
+                    let t0 = std::time::Instant::now();
+                    rgba_to_nv12_flipped_parallel(&rgba, &mut yuv, width, height);
+                    let t1 = std::time::Instant::now();
                     export_frame_to_java(&yuv, frame, total);
+                    let t2 = std::time::Instant::now();
+                    conv_ms += t1.duration_since(t0).as_secs_f64() * 1000.;
+                    enc_ms += t2.duration_since(t1).as_secs_f64() * 1000.;
+                    stat += 1;
+                    if stat % 120 == 0 {
+                        crate::log_error(&format!(
+                            "export worker: convert {:.1}ms | jni+encode {:.1}ms (per frame)",
+                            conv_ms / 120.,
+                            enc_ms / 120.
+                        ));
+                        conv_ms = 0.;
+                        enc_ms = 0.;
+                    }
                     // 缓冲归还给 GL 线程循环使用，避免每帧 8MB 的分配/释放。
                     // 必须用 try_send：导出结束时 GL 线程不再取缓冲，容量满时阻塞会
                     // 让工作线程卡在 send 上，finish() 的 join 就永远等不到返回。
@@ -139,6 +160,41 @@ impl Drop for ExportState {
     }
 }
 
+/// 把交错 f32 立体声采样写成 16-bit PCM 的 wav（导出时的打击音轨）。
+///
+/// 走 16-bit 而不是 f32：一条 4 分钟的片子 f32 单声道要 ~90MB，手机上没必要 ——
+/// 打击音本身是短促的采样，16-bit 完全够。文件直接交给 ffmpeg 混音（见 `AudioMux`）。
+pub fn write_pcm16_wav(path: &str, samples: &[f32], sample_rate: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let channels: u16 = 2;
+    let bits: u16 = 16;
+    let data_len = (samples.len() * 2) as u32;
+    f.write_all(b"RIFF")?;
+    f.write_all(&(36 + data_len).to_le_bytes())?;
+    f.write_all(b"WAVEfmt ")?;
+    f.write_all(&16u32.to_le_bytes())?; // fmt 块长度
+    f.write_all(&1u16.to_le_bytes())?; // PCM
+    f.write_all(&channels.to_le_bytes())?;
+    f.write_all(&sample_rate.to_le_bytes())?;
+    f.write_all(&(sample_rate * channels as u32 * (bits as u32 / 8)).to_le_bytes())?; // 字节率
+    f.write_all(&(channels * bits / 8).to_le_bytes())?; // 块对齐
+    f.write_all(&bits.to_le_bytes())?;
+    f.write_all(b"data")?;
+    f.write_all(&data_len.to_le_bytes())?;
+    let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    for s in samples {
+        let v = (s.clamp(-1., 1.) * 32767.) as i16;
+        buf.extend_from_slice(&v.to_le_bytes());
+        if buf.len() >= 8192 {
+            f.write_all(&buf)?;
+            buf.clear();
+        }
+    }
+    f.write_all(&buf)?;
+    f.flush()
+}
+
 /// 拿到 RenderTarget 底层 FBO 的 GL id。
 fn internal_id(target: RenderTarget) -> GLuint {
     target.render_pass.gl_internal_id(unsafe { macroquad::window::get_internal_gl() }.quad_context)
@@ -146,18 +202,126 @@ fn internal_id(target: RenderTarget) -> GLuint {
 
 // ─────────────────────────── 颜色转换（并行） ───────────────────────────
 
-/// RGBA（GL 读回，行序自下而上）→ I420（行序自上而下），按 2 行块多核并行。
+/// 一行 RGBA → 一行 Y（BT.601 全范围）的标量实现。
 ///
-/// I420 布局：Y 平面 `w*h` 字节、U 平面 `w/2*h/2` 字节、V 平面 `w/2*h/2` 字节。
-/// 色度 2×2 下采样：每 2×2 块取 U/V 均值。转换公式用 BT.601 全范围。
-/// 按 2 行一组分块保证色度块不跨线程。
-fn rgba_to_i420_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
+/// 定点写法 `(77R + 150G + 29B + 128) >> 8`：三项之和最大 `255 × 256 = 65280`，
+/// 加 128 仍然塞得进 u16，所以整条链能在 u16 里跑完，不用转 f32；
+/// 和浮点 `round(0.299R + 0.587G + 0.114B)` 的差最多 1 个色阶。
+///
+/// aarch64 上它同时是 NEON 版本的对照实现（见 [`check_neon`]）。
+#[inline]
+unsafe fn y_row_scalar(src: *const u8, dst: *mut u8, w: usize) {
+    for col in 0..w {
+        let p = src.add(col * 4);
+        let (r, g, b) = (*p as u32, *p.add(1) as u32, *p.add(2) as u32);
+        *dst.add(col) = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+    }
+}
+
+/// NEON 可用性：0 = 还没验过，1 = 通过（走 NEON），2 = 不一致（永久退回标量）。
+#[cfg(target_arch = "aarch64")]
+static NEON_OK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn y_row(src: *const u8, dst: *mut u8, w: usize) {
+    let mut state = NEON_OK.load(std::sync::atomic::Ordering::Relaxed);
+    if state == 0 {
+        state = check_neon();
+    }
+    if state == 1 {
+        neon::y_row(src, dst, w);
+    } else {
+        y_row_scalar(src, dst, w);
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+unsafe fn y_row(src: *const u8, dst: *mut u8, w: usize) {
+    y_row_scalar(src, dst, w);
+}
+
+/// 第一次用 NEON 之前，拿 16 个像素和标量实现逐字节对一遍。
+///
+/// 指令语义（`vld4q_u8` 的解交错顺序、`vget_low/high` 与 `vcombine` 的配对）
+/// 一旦理解错，成片会是整体变色 / 像素错行 —— 而这种错很难靠读代码发现。
+/// 自检只要几微秒，换来的是「最差也只是慢，不会出一片绿」。
+#[cfg(target_arch = "aarch64")]
+fn check_neon() -> u8 {
+    use std::sync::atomic::Ordering;
+    let mut src = [0u8; 16 * 4];
+    for i in 0..16usize {
+        src[i * 4] = (i * 17) as u8;
+        src[i * 4 + 1] = (255 - i * 13) as u8;
+        src[i * 4 + 2] = (i * 7 + 9) as u8;
+        src[i * 4 + 3] = 255;
+    }
+    let mut simd = [0u8; 16];
+    let mut scalar = [0u8; 16];
+    unsafe {
+        neon::y_row(src.as_ptr(), simd.as_mut_ptr(), 16);
+        y_row_scalar(src.as_ptr(), scalar.as_mut_ptr(), 16);
+    }
+    let ok = simd == scalar;
+    NEON_OK.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+    if !ok {
+        crate::log_error(&format!(
+            "NEON y_row self-check FAILED (simd={simd:?} scalar={scalar:?})，本次导出退回标量转换"
+        ));
+    }
+    if ok {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use core::arch::aarch64::*;
+
+    /// 8 个像素的 Y（u16 中间值，还没右移）。
+    #[inline]
+    unsafe fn eight(r: uint8x8_t, g: uint8x8_t, b: uint8x8_t, bias: uint16x8_t) -> uint16x8_t {
+        let acc = vaddq_u16(
+            vaddq_u16(vmulq_n_u16(vmovl_u8(r), 77), vmulq_n_u16(vmovl_u8(g), 150)),
+            vaddq_u16(vmulq_n_u16(vmovl_u8(b), 29), bias),
+        );
+        vshrq_n_u16::<8>(acc)
+    }
+
+    pub unsafe fn y_row(src: *const u8, dst: *mut u8, w: usize) {
+        let bias = vdupq_n_u16(128);
+        let mut col = 0usize;
+        // 一次 16 像素：`vld4q_u8` 把 64 字节直接拆成 R/G/B/A 四个 u8x16。
+        while col + 16 <= w {
+            let px = vld4q_u8(src.add(col * 4));
+            let lo = eight(vget_low_u8(px.0), vget_low_u8(px.1), vget_low_u8(px.2), bias);
+            let hi = eight(vget_high_u8(px.0), vget_high_u8(px.1), vget_high_u8(px.2), bias);
+            vst1q_u8(dst.add(col), vcombine_u8(vmovn_u16(lo), vmovn_u16(hi)));
+            col += 16;
+        }
+        while col < w {
+            let p = src.add(col * 4);
+            let (r, g, b) = (*p as u32, *p.add(1) as u32, *p.add(2) as u32);
+            *dst.add(col) = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+            col += 1;
+        }
+    }
+}
+
+/// RGBA（GL 读回，行序自下而上）→ NV12（行序自上而下），按 2 行块多核并行。
+///
+/// NV12 布局：Y 平面 `w*h` 字节，后面是交错的色度 `U,V,U,V…`（`w*h/2` 字节）。
+/// 色度 2×2 下采样取均值，转换公式用 BT.601 全范围。
+///
+/// 内层按 **2×2 块**处理：四个像素的 16 字节只读一次，同时算出 4 个 Y 和 1 对 UV。
+/// 旧写法是「每个像素算 Y，再在偶数行列上把 4 个像素重读一遍算色度」——
+/// 等于每个像素读两遍、Y 算两遍，1080p 一帧多干一半的活。
+fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
     let (w, h) = (w as usize, h as usize);
     let y_size = w * h;
-    let uv_w = w / 2;
-    let uv_h = h / 2;
-    let u_off = y_size;
-    let v_off = y_size + uv_w * uv_h;
 
     let num_threads = thread::available_parallelism()
         .map(|n| n.get())
@@ -165,11 +329,11 @@ fn rgba_to_i420_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
         .min(8)
         .max(1);
     // 按 2 行一组分块，保证 2×2 色度块不跨线程。
-    let total_pairs = (h + 1) / 2;
+    let total_pairs = h / 2;
     let pairs_per_thread = (total_pairs + num_threads - 1) / num_threads;
-    let rows_per_chunk = pairs_per_thread * 2;
+    let rows_per_chunk = (pairs_per_thread * 2).max(2);
 
-    // 各线程写入的行范围不重叠：Y 平面按行独立，UV 平面按 2 行块独立。
+    // 各线程写入的行范围不重叠：Y 平面按行独立，色度按 2 行块独立。
     // 用 usize 传指针地址绕开 `*const u8: !Send` 的限制。
     let rgba_addr = rgba.as_ptr() as usize;
     let yuv_addr = yuv.as_mut_ptr() as usize;
@@ -180,51 +344,72 @@ fn rgba_to_i420_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
             s.spawn(move || {
                 let rgba = rgba_addr as *const u8;
                 let yuv = yuv_addr as *mut u8;
-                for row in chunk_start..chunk_end {
+                // 一块两块地处理（色度块跨这两行）
+                let mut row = chunk_start;
+                while row + 1 < chunk_end {
                     // GL 读回的第 0 行是画面最底行 → 翻转成视频的顶行优先。
-                    let src_row = h - 1 - row;
-                    let src_base = src_row * w * 4;
-                    let dst_base = row * w;
+                    let src0 = (h - 1 - row) * w * 4;
+                    let src1 = (h - 2 - row) * w * 4;
+                    let dst0 = row * w;
+                    let dst1 = (row + 1) * w;
+                    // 先把这两行的 Y 整行算完（aarch64 上是 NEON，一次 16 像素）。
+                    // 亮度占全部像素，是这趟转换最重的一段；单独成一行还能顺序写，
+                    // 比和色度挤在同一个 2×2 循环里更 cache 友好。色度回头从 Y
+                    // 平面把量化后的值读回来，不用重算。
+                    unsafe {
+                        y_row(rgba.add(src0), yuv.add(dst0), w);
+                        y_row(rgba.add(src1), yuv.add(dst1), w);
+                    }
+                    let uv_base = y_size + (row / 2) * w;
 
-                    for col in 0..w {
-                        let si = src_base + col * 4;
-                        let r = unsafe { *rgba.add(si) } as f32;
-                        let g = unsafe { *rgba.add(si + 1) } as f32;
-                        let b = unsafe { *rgba.add(si + 2) } as f32;
+                    for col in (0..w).step_by(2) {
+                        // 四个像素：上排两个、下排两个（源里是相邻两行同一列区间）
+                        let p00 = src0 + col * 4;
+                        let p01 = p00 + 4;
+                        let p10 = src1 + col * 4;
+                        let p11 = p10 + 4;
 
-                        // BT.601 全范围
-                        let y = 0.299 * r + 0.587 * g + 0.114 * b;
-                        unsafe { *yuv.add(dst_base + col) = y.round().clamp(0., 255.) as u8 };
+                        // 色度只要 R/B 和 Y —— Y 在上面那两行里已经量化写好了，
+                        // 直接读回来用，不再重算一遍亮度。
+                        let (r00, r01, r10, r11) = unsafe {
+                            (
+                                *rgba.add(p00) as f32,
+                                *rgba.add(p01) as f32,
+                                *rgba.add(p10) as f32,
+                                *rgba.add(p11) as f32,
+                            )
+                        };
+                        let (b00, b01, b10, b11) = unsafe {
+                            (
+                                *rgba.add(p00 + 2) as f32,
+                                *rgba.add(p01 + 2) as f32,
+                                *rgba.add(p10 + 2) as f32,
+                                *rgba.add(p11 + 2) as f32,
+                            )
+                        };
+                        let (y00, y01, y10, y11) = unsafe {
+                            (
+                                *yuv.add(dst0 + col) as f32,
+                                *yuv.add(dst0 + col + 1) as f32,
+                                *yuv.add(dst1 + col) as f32,
+                                *yuv.add(dst1 + col + 1) as f32,
+                            )
+                        };
 
-                        // 色度只在偶数行列采样（2×2 块的左上角），块内求均值。
-                        if row % 2 == 0 && col % 2 == 0 {
-                            let (mut u_sum, mut v_sum) = (0f32, 0f32);
-                            for dy in 0..2 {
-                                for dx in 0..2 {
-                                    let rr = row + dy;
-                                    let cc = col + dx;
-                                    if rr >= h || cc >= w {
-                                        continue;
-                                    }
-                                    let si2 = (h - 1 - rr) * w * 4 + cc * 4;
-                                    let r2 = unsafe { *rgba.add(si2) } as f32;
-                                    let g2 = unsafe { *rgba.add(si2 + 1) } as f32;
-                                    let b2 = unsafe { *rgba.add(si2 + 2) } as f32;
-                                    let y2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
-                                    u_sum += (b2 - y2) * 0.564 + 128.;
-                                    v_sum += (r2 - y2) * 0.713 + 128.;
-                                }
-                            }
-                            let uv_row = row / 2;
-                            let uv_col = col / 2;
-                            let ui = u_off + uv_row * uv_w + uv_col;
-                            let vi = v_off + uv_row * uv_w + uv_col;
-                            unsafe {
-                                *yuv.add(ui) = (u_sum / 4.).round().clamp(0., 255.) as u8;
-                                *yuv.add(vi) = (v_sum / 4.).round().clamp(0., 255.) as u8;
-                            }
+                        // 2×2 下采样取均值，BT.601 全范围（和原来的公式同一个常数）
+                        let u = ((b00 - y00) + (b01 - y01) + (b10 - y10) + (b11 - y11))
+                            * (0.564 / 4.)
+                            + 128.;
+                        let v = ((r00 - y00) + (r01 - y01) + (r10 - y10) + (r11 - y11))
+                            * (0.713 / 4.)
+                            + 128.;
+                        let uv_col = col; // 交错：U 在 col、V 在 col+1
+                        unsafe {
+                            *yuv.add(uv_base + uv_col) = u.round().clamp(0., 255.) as u8;
+                            *yuv.add(uv_base + uv_col + 1) = v.round().clamp(0., 255.) as u8;
                         }
                     }
+                    row += 2;
                 }
             });
         }

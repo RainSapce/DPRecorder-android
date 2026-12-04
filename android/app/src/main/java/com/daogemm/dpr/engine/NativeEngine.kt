@@ -49,19 +49,91 @@ object NativeEngine {
      * 装载一份谱面。[path] 是**目录或 zip 的绝对路径**（引擎只认文件路径，不认 content URI）。
      * [mode] 见 [GameMode]。[configJson] 传 `null` 用引擎默认配置。
      * [start] 传 `Float.NaN` 表示按谱面自带的试听区间；[end] 同理。
+     *
+     * [nativeUi] = `true`（默认）：引擎按原版流程压入 `LoadingScene` → `GameScene` →
+     * `EndingScene`，加载页与结算页都由引擎自己画，Compose 这层不要盖东西。
+     * `false`：只建 `GameScene`，给离线导出用。
      */
-    external fun loadChart(path: String, mode: Int, configJson: String?, start: Float, end: Float)
+    external fun loadChart(path: String, mode: Int, configJson: String?, start: Float, end: Float, nativeUi: Boolean = true)
 
     external fun unload()
 
     /** 读一份谱面的元信息，返回 `ChartInfo` 的 JSON；失败返回 `{"error":"..."}`。 */
     external fun probeChart(path: String): String
 
+    // ── DPE 工具：Malody 转谱 ──────────────────────────────────────────
+    //
+    // 转换规则在 Rust 侧（`dps-android/src/dpe/malody.rs`，从桌面端原样搬来），
+    // 所以手机上转出来的谱面与电脑上完全一致。两条都是同步调用，放 IO 线程跑。
+
+    /**
+     * 探明一份 Malody 输入（`.mc` / `.mcz` / 谱面文件夹）里能转什么。
+     *
+     * 返回 `{"charts":[{...}],"audio":[...],"illustration":[...],"root":"..."}`；
+     * 失败返回 `{"error":"..."}`。
+     */
+    external fun probeMalody(path: String): String
+
+    /**
+     * 转换第 [chart] 张谱面，产物写成 `<outputDir>/<名字>.pez`。
+     *
+     * @param chart probe 返回列表里的下标
+     * @param lineY 判定线高度（0 底 / 1 顶）
+     * @param gap   轨道间距（屏宽的几成）
+     * @param speed 按键流速
+     * @param width 按键宽度倍率（只有 Slide 用得上）
+     * @return `{"name":..,"notes":..,"path":..}` 或 `{"error":".."}`
+     */
+    external fun convertMalody(
+        path: String,
+        chart: Int,
+        outputDir: String,
+        lineY: Float,
+        gap: Float,
+        speed: Float,
+        width: Float,
+    ): String
+
+    // ── DPE 工具：噪域播放器 ──────────────────────────────────────────
+    //
+    // 取色与谱面生成在 Rust 侧（`dpe/noise_player.rs`，桌面端原样搬来）；抽帧也回到
+    // ffmpeg 子进程（`dpe/ffmpeg_source.rs`），可执行文件由 [Ffmpeg.ensure] 从 APK 解出来。
+
+    /** 读视频信息：`{"duration":..,"width":..,"height":..,"fps":..,"hasAudio":..}`。 */
+    external fun probeVideo(path: String, ffmpeg: String): String
+
+    /**
+     * 生成噪域谱面。这是一条**长任务**（抽帧 + 写几十 MB 谱面），必须放后台线程。
+     *
+     * @return `{"file":..,"dir":..,"entries":..,"cols":..,"rows":..,"frames":..,"duration":..}`
+     *         或 `{"error":".."}`
+     */
+    external fun convertVideoNoise(
+        video: String,
+        outputDir: String,
+        cols: Int,
+        rows: Int,
+        rate: Float,
+        start: Float,
+        end: Float,
+        tolerance: Int,
+        keepAudio: Boolean,
+        aspect: Float,
+        name: String,
+        ffmpeg: String,
+    ): String
+
+    /** 生成进度：`{"running":..,"stage":"..","frame":..,"frames":..}`。 */
+    external fun noiseProgress(): String
+
     // ── 播放控制 ──────────────────────────────────────────────────────
 
     external fun seek(t: Float)
     external fun pause()
     external fun resume()
+
+    /** 静默冻结：加载页退场期间用，停时间轴与音乐但不弹暂停界面。 */
+    external fun setHold(hold: Boolean)
     external fun restart()
 
     /** [music] / [sfx] 都是 0~1。 */
@@ -83,8 +155,10 @@ object NativeEngine {
      * @param height  输出高（偶数）
      * @param fps     输出帧率（24~144）
      * @param duration 谱面总时长（秒），引擎用它算总帧数
+     * @param sfxWav  打击音轨的落地路径（wav）。引擎在开渲之前按谱面音头离线合成，
+     *                收尾时由 [AudioMux] 和音乐一起混进成片。传空串表示不要按键音。
      */
-    external fun startExport(width: Int, height: Int, fps: Float, duration: Float)
+    external fun startExport(width: Int, height: Int, fps: Float, duration: Float, sfxWav: String)
 
     /** 中止正在进行的导出。 */
     external fun cancelExport()
