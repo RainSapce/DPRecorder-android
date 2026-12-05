@@ -332,18 +332,35 @@ private fun ChartHeader(entry: ChartEntry?, onPick: () -> Unit, offsets: Mutable
             .clickable { onPick() }
             .clipToBounds(),
     ) {
-        // 1) 曲绘糊成背景色斑；2) 横向压暗保证文字可读。
+        // 严格对齐桌面端 ChartHero.vue：
+        //   .chart-hero__bg      { opacity: 0.55; filter: blur(36px) saturate(1.4) }
+        //   .chart-hero__scrim   {
+        //     linear-gradient(90deg, base 0%, base 55% 42%, transparent 100%),
+        //     linear-gradient(0deg,  base 0%, transparent 65%)
+        //   }
+        // 两层遮罩叠加，横向渐变在上（和 CSS 多背景顺序一致）。
         ChartBackdrop(entry?.illustrationPath)
         Box(
             Modifier
                 .fillMaxSize()
                 .background(
-                    // 对齐桌面端 ChartHero 的 scrim：左侧仍压暗保证文字可读，
-                    // 但中段/右侧明显放开，曲绘本身的亮度要透出来（之前右侧 40% 遮罩太暗）。
+                    // CSS 的 0deg 是从下往上：底部 base 全不透明，向上 65% 处透明。
+                    // Compose 的 verticalGradient 是从上往下，所以透明段是顶部 35%。
+                    Brush.verticalGradient(
+                        0f to Phi.BgBase.copy(alpha = 0f),
+                        0.35f to Phi.BgBase.copy(alpha = 0f),
+                        1f to Phi.BgBase,
+                    ),
+                ),
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
                     Brush.horizontalGradient(
-                        0f to Color(0xD9141416),
-                        0.42f to Color(0x7A141416),
-                        1f to Color.Transparent,
+                        0f to Phi.BgBase,
+                        0.42f to Phi.BgBase.copy(alpha = 0.55f),
+                        1f to Phi.BgBase.copy(alpha = 0f),
                     ),
                 ),
         )
@@ -420,7 +437,9 @@ private fun ChartBackdrop(path: String?) {
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
-            alpha = 1f,
+            // ChartHero.vue 的 .chart-hero__bg 是 opacity: 0.55，
+            // 再叠两层 scrim；这里必须保留 0.55，不能改成 1。
+            alpha = 0.55f,
         )
     }
 }
