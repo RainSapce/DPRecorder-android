@@ -18,6 +18,8 @@ data class ChartEntry(
     /** 曲绘的绝对路径（可能不存在）。 */
     val illustrationPath: String?,
     val isZip: Boolean,
+    /** 引擎判定的谱面格式（probe 的 `format`，小写：rpe / pec / pgr / pbc / rizline）。 */
+    val format: String = "",
     /** info 里的曲师 / 画师，加载页底部那两行用。 */
     val composer: String = "",
     val illustrator: String = "",
@@ -168,6 +170,7 @@ class ChartRepository(private val context: Context) {
                 else null
             },
             isZip = !file.isDirectory,
+            format = o.optString("format").lowercase(),
             composer = o.optString("composer"),
             illustrator = o.optString("illustrator"),
             // info 里的路径是相对谱面根目录的；单文件谱面（.json / .pec）旁边就算有同名音频

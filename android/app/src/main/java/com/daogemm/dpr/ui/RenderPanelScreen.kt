@@ -1,6 +1,7 @@
 package com.daogemm.dpr.ui
 
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,8 +46,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +92,15 @@ fun RenderPanelScreen(
     val density = LocalDensity.current
     val offsets = remember { mutableStateMapOf<String, Int>() }
     val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val toast: (String) -> Unit = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+    var configRevision by remember { mutableStateOf(0) }
+    var presetName by remember { mutableStateOf(RenderPresets.DEFAULT) }
+    var presetNames by remember { mutableStateOf(RenderPresets.names(context)) }
+    var showSavePreset by remember { mutableStateOf(false) }
+    var showImportPreset by remember { mutableStateOf(false) }
+    var presetInput by remember { mutableStateOf("") }
 
     fun jump(id: String) {
         val top = (offsets[id] ?: 0) - with(density) { 8.dp.roundToPx() }
@@ -108,19 +121,27 @@ fun RenderPanelScreen(
     val renderSections = remember {
         RenderConfigData.renderSections.filter { it.id in setOf("sec-preset", "sec-respack", "sec-params", "sec-audio") }
     }
-    val chartSections = remember {
-        val byId = RenderConfigData.chartSections.associateBy { it.id }
-        val moreFields = (byId["sec-more-chart"]?.fields ?: emptyList()) +
-            (RenderConfigData.renderSections.firstOrNull { it.id == "sec-more-render" }?.fields ?: emptyList())
-        buildList {
-            byId["sec-render-item"]?.let { add(it) }
-            byId["sec-chart-bg"]?.let { add(it) }
-            RenderConfigData.renderSections.firstOrNull { it.id == "sec-player" }?.let { add(it) }
-            byId["sec-chart-key"]?.let { add(it) }
-            byId["sec-chart-line"]?.let { add(it) }
-            byId["sec-block-area"]?.let { add(it) }
-            byId["sec-chart-mod"]?.let { add(it) }
-            add(SectionDef("sec-more-chart", "更多", moreFields))
+    // Rizline 谱面包：桌面端 1.4.0 把「谱面」组整组换成 Rizline 自己的分区
+    val rizlineSection = remember {
+        SectionDef("sec-rizline", "Rizline", listOf(FieldDef.sw("rizlinePhiStyle", "Phi 样式")))
+    }
+    val chartSections = remember(chartEntry?.format) {
+        if (chartEntry?.format == "rizline") {
+            listOf(rizlineSection)
+        } else {
+            val byId = RenderConfigData.chartSections.associateBy { it.id }
+            val moreFields = (byId["sec-more-chart"]?.fields ?: emptyList()) +
+                (RenderConfigData.renderSections.firstOrNull { it.id == "sec-more-render" }?.fields ?: emptyList())
+            buildList {
+                byId["sec-render-item"]?.let { add(it) }
+                byId["sec-chart-bg"]?.let { add(it) }
+                RenderConfigData.renderSections.firstOrNull { it.id == "sec-player" }?.let { add(it) }
+                byId["sec-chart-key"]?.let { add(it) }
+                byId["sec-chart-line"]?.let { add(it) }
+                byId["sec-block-area"]?.let { add(it) }
+                byId["sec-chart-mod"]?.let { add(it) }
+                add(SectionDef("sec-more-chart", "更多", moreFields))
+            }
         }
     }
 
@@ -195,6 +216,42 @@ fun RenderPanelScreen(
                         collapsed = collapsedSections,
                         offsets = offsets,
                         first = index == 0,
+                        revision = configRevision,
+                        presetRow = if (section.id == "sec-preset") {
+                            {
+                                PresetSection(
+                                    presetName = presetName,
+                                    presetNames = presetNames,
+                                    onPick = { name ->
+                                        presetName = name
+                                        RenderPresets.apply(context, name)
+                                        configRevision++
+                                        toast("已应用预设：$name")
+                                    },
+                                    onSave = {
+                                        presetInput = if (presetName == RenderPresets.DEFAULT) "" else presetName
+                                        showSavePreset = true
+                                    },
+                                    onDelete = {
+                                        if (RenderPresets.delete(context, presetName)) {
+                                            presetName = RenderPresets.DEFAULT
+                                            RenderPresets.apply(context, RenderPresets.DEFAULT)
+                                            configRevision++
+                                            presetNames = RenderPresets.names(context)
+                                            toast("已删除预设")
+                                        }
+                                    },
+                                    onExport = {
+                                        clipboard.setText(AnnotatedString(RenderPresets.exportJson(context)))
+                                        toast("已复制预设到剪贴板")
+                                    },
+                                    onImport = {
+                                        presetInput = ""
+                                        showImportPreset = true
+                                    },
+                                )
+                            }
+                        } else null,
                     )
                 }
             }
@@ -205,10 +262,99 @@ fun RenderPanelScreen(
                         collapsed = collapsedSections,
                         offsets = offsets,
                         first = index == 0,
+                        revision = configRevision,
                     )
                 }
             }
             Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showSavePreset) {
+        PhiDialog(
+            title = "保存预设",
+            onDismissRequest = { showSavePreset = false },
+            actions = {
+                PhiDialogButton("取消", { showSavePreset = false })
+                PhiDialogButton("保存", {
+                    if (RenderPresets.save(context, presetInput)) {
+                        presetName = presetInput.trim()
+                        presetNames = RenderPresets.names(context)
+                        showSavePreset = false
+                        toast("已保存预设：$presetName")
+                    } else {
+                        toast("名字不能为空，也不能叫「默认」")
+                    }
+                }, primary = true)
+            },
+        ) {
+            PhiDialogLine("把当前渲染参数存为一个命名预设。")
+            Spacer(Modifier.height(10.dp))
+            DprTextField(
+                value = presetInput,
+                onValueChange = { presetInput = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    if (showImportPreset) {
+        PhiDialog(
+            title = "从剪贴板导入预设",
+            onDismissRequest = { showImportPreset = false },
+            actions = {
+                PhiDialogButton("取消", { showImportPreset = false })
+                PhiDialogButton("读取剪贴板", {
+                    presetInput = clipboard.getText()?.text.orEmpty()
+                })
+                PhiDialogButton("导入", {
+                    val count = RenderPresets.importJson(context, presetInput)
+                    if (count > 0) {
+                        presetNames = RenderPresets.names(context)
+                        showImportPreset = false
+                        toast("已导入 $count 个预设")
+                    } else {
+                        toast("剪贴板里没有可导入的预设")
+                    }
+                }, primary = true)
+            },
+        ) {
+            PhiDialogLine("粘贴桌面端「导出到剪贴板」得到的预设 JSON。")
+            Spacer(Modifier.height(10.dp))
+            DprTextField(
+                value = presetInput,
+                onValueChange = { presetInput = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** 预设配置分区：预设下拉 + 保存 / 删除 / 导出到剪贴板 / 从剪贴板导入（桌面端 1.4.0 同款动作）。 */
+@Composable
+private fun PresetSection(
+    presetName: String,
+    presetNames: List<String>,
+    onPick: (String) -> Unit,
+    onSave: () -> Unit,
+    onDelete: () -> Unit,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        DprDropdown(
+            current = presetName,
+            options = presetNames,
+            onPick = onPick,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DprTextButton("保存", onSave, color = Phi.Accent)
+            DprTextButton("删除", onDelete, color = Phi.TextSecondary, enabled = presetName != RenderPresets.DEFAULT)
+            Spacer(Modifier.weight(1f))
+            DprTextButton("导出到剪贴板", onExport, color = Phi.TextSecondary)
+            DprTextButton("从剪贴板导入", onImport, color = Phi.TextSecondary)
         }
     }
 }
@@ -487,6 +633,8 @@ private fun RenderSection(
     collapsed: MutableMap<String, Boolean>,
     offsets: MutableMap<String, Int>,
     first: Boolean,
+    revision: Int = 0,
+    presetRow: (@Composable () -> Unit)? = null,
 ) {
     val open = collapsed[section.id] != true
     Column(
@@ -540,7 +688,12 @@ private fun RenderSection(
                     }
                     .padding(start = 10.dp, top = 4.dp, end = 8.dp, bottom = 16.dp),
             ) {
-                FieldGrid(section.fields)
+                if (presetRow != null) {
+                    key(revision) { presetRow() }
+                } else {
+                    // 套用预设 / 导入后 revision 变化，重置所有输入框的 remember 缓存
+                    key(revision) { FieldGrid(section.fields) }
+                }
             }
         }
     }

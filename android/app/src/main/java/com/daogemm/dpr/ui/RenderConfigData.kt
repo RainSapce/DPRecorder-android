@@ -65,6 +65,7 @@ object RenderConfigData {
         )),
         SectionDef("sec-params", "参数", listOf(
             FieldDef.sw("hardwareAccel", "硬件加速", true),
+            FieldDef.num("renderScale", "渲染分辨率", 1.0),
             FieldDef.opt("dynamicBitrateControl", "动态码率", listOf("开", "关"), "开"),
             FieldDef.sw("renderLoading", "加载界面"),
             FieldDef.sw("aggressiveChart", "激进优化"),
@@ -152,6 +153,9 @@ object RenderConfigData {
         )),
         SectionDef("sec-chart-bg", "界面", listOf(
             FieldDef.sw("effectChartInput", "附加着色器限制"),
+            FieldDef.sw("renderBgDim", "背景暗淡开关", true),
+            FieldDef.num("fadeAbove", "上隐窗口", 0),
+            FieldDef.num("fadeBelow", "下隐窗口", 0),
             FieldDef.num("chartRatio", "谱面缩放", 1),
             FieldDef.num("backgroundDim", "背景暗淡", 0.1),
             FieldDef.num("bgBlurriness", "背景模糊", 80),
@@ -183,13 +187,37 @@ object RenderConfigData {
             FieldDef.num("noteScale", "按键缩放", 1),
             FieldDef.num("chartDebugNote", "按键调试", 0),
             FieldDef.color("notecolor", "按键染色"),
+            FieldDef.sw("noiseNote", "噪域按键"),
+            FieldDef.sw("noiseNoteTint", "噪域按键染色"),
+            FieldDef.sw("noteSplitStretch", "拉伸按键优化"),
+            FieldDef.num("noteAlpha", "按键透明度", 1),
+            FieldDef.num("tapAlpha", "TAP 透明度", 1),
+            FieldDef.num("holdAlpha", "HOLD 透明度", 1),
+            FieldDef.num("flickAlpha", "FLICK 透明度", 1),
+            FieldDef.num("dragAlpha", "DRAG 透明度", 1),
+            FieldDef.num("holdBodyAlpha", "长按条透明度", 1),
+            FieldDef.num("holdWidthScale", "长按条宽度", 1),
             FieldDef.color("hitcolor", "打击特效染色"),
+            FieldDef.num("hitFxScale", "打击特效大小", 1),
+            FieldDef.num("hitFxAlpha", "打击特效透明度", 1),
+            FieldDef.num("hitFxAlphaTap", "打击特效 TAP 透明度", 1),
+            FieldDef.num("hitFxAlphaDrag", "打击特效 DRAG 透明度", 1),
+            FieldDef.num("hitFxAlphaHold", "打击特效 HOLD 透明度", 1),
+            FieldDef.num("hitFxAlphaFlick", "打击特效 FLICK 透明度", 1),
+            FieldDef.color("hitFxColorTap", "打击特效 TAP 颜色"),
+            FieldDef.color("hitFxColorDrag", "打击特效 DRAG 颜色"),
+            FieldDef.color("hitFxColorHold", "打击特效 HOLD 颜色"),
+            FieldDef.color("hitFxColorFlick", "打击特效 FLICK 颜色"),
         )),
         SectionDef("sec-chart-line", "判定线", listOf(
             FieldDef.sw("renderLineExtra", "其他判定线", true),
             FieldDef.color("linecolor", "判定线染色"),
             FieldDef.num("chartDebugLine", "判定线调试", 0),
             FieldDef.num("lineLength", "判定线长度", 6),
+            FieldDef.num("lineThicknessScale", "判定线粗细", 1),
+            FieldDef.num("lineAlpha", "判定线不透明度", 1),
+            FieldDef.sw("noiseLine", "噪域判定线"),
+            FieldDef.sw("noiseLineTint", "噪域判定线染色"),
         )),
         SectionDef("sec-block-area", "噪域", listOf(
             FieldDef.sw("blockAreaNoiseBlotch", "噪声斑点", true),
@@ -219,6 +247,24 @@ object RenderConfigData {
             FieldDef.num("blockAreaHoverRadius", "打击光晕半径", 0.5),
             FieldDef.num("blockAreaNoiseSmoothness", "噪声平滑度", 1),
             FieldDef.num("blockAreaEdgeNoise", "边缘破碎", 1),
+            FieldDef.sw("blockAreaSwapActivation", "激活性对调"),
+            FieldDef.num("blockAreaColorRadius", "取色半径", 1),
+            FieldDef.num("blockAreaFillStrength", "背景混入", 0.667),
+            FieldDef.num("blockAreaColorBlur", "取色模糊", 0),
+            FieldDef.num("blockAreaNoiseEvoSpeed", "噪点演化速度", 0.03),
+            FieldDef.num("blockAreaDisplaceBlend", "明暗对比", 0.411),
+            FieldDef.num("blockAreaEdgeOpacity", "边界不透明度", 0.8),
+            FieldDef.color("blockAreaEdgeColor", "边界颜色", "#FF5454"),
+            FieldDef.num("blockAreaGlowIntensity", "辉光强度", 0.8),
+            FieldDef.color("blockAreaGlowColor", "辉光颜色", "#FF2E2E"),
+            FieldDef.num("blockAreaShineSpeed", "流光速度", 37.9),
+            FieldDef.num("blockAreaShineBrightness", "流光亮度", 0.12),
+            FieldDef.num("blockAreaDisabledOpacity", "未激活不透明度", 0.4),
+            FieldDef.color("blockAreaSparkColor", "火花颜色", "#FF4949"),
+            FieldDef.num("blockAreaSparkOpacity", "火花强度", 5.69),
+            FieldDef.num("blockAreaSparkHueShift", "火花抖动", 0.2),
+            FieldDef.num("blockAreaSparkDisplace", "火花位移", 2.39),
+            FieldDef.color("blockAreaNoiseTint", "噪域色调", "#FF0000"),
         )),
         SectionDef("sec-chart-mod", "谱面修改", listOf(
             FieldDef.sw("pureConfigChart", "纯配置谱面"),
@@ -277,6 +323,35 @@ object RenderConfigData {
             FieldDef.opt("speed", "速度", listOf("0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0"), "1"),
             FieldDef.num("fade", "上隐/下隐", 0),
             FieldDef.num("mirrorAngle", "镜像角度", 0),
+            FieldDef.sw("renderUiMilthm", "Milthm UI"),
+            FieldDef.num("milthmHitFxScale", "Milthm 打击特效大小", 0.7),
+            FieldDef.num("milthmHitFxRange", "Milthm 粒子散射范围", 0.5),
+            FieldDef.num("milthmHoldFxInterval", "Milthm 长条特效间隔", 0.04),
+            FieldDef.num("milthmScatterSize", "Milthm 粒子大小", 1.4),
+            FieldDef.sw("noteBounce", "正弦轨迹"),
+            FieldDef.num("noteBounceAmplitude", "轨迹幅度 A", 0.05),
+            FieldDef.num("noteBounceOmega", "轨迹角频率 ω", 12.566),
+            FieldDef.num("noteBouncePhase", "轨迹相位 φ", 0),
+            FieldDef.sw("noteBounceAbsolute", "轨迹整体绝对值"),
+            FieldDef.sw("reverse", "谱面倒放"),
+            FieldDef.sw("stutterSpeed", "卡顿变速"),
+            FieldDef.num("stutterSpeedInterval", "卡顿周期", 0.2),
+            FieldDef.num("stutterSpeedFreeze", "卡顿冻结比例", 0.8),
+            FieldDef.sw("touchSim", "落点模拟"),
+            FieldDef.num("touchSimWidth", "落点宽度", 0.12),
+            FieldDef.sw("lavaFall", "谱面进岩浆"),
+            FieldDef.num("lavaOpacity", "岩浆透明度", 0.85),
+            FieldDef.num("lavaFlowSpeed", "岩浆流速", 0.12),
+            FieldDef.num("lavaBlobSize", "岩浆块宽度", 0.12),
+            FieldDef.num("lavaLength", "岩浆长度", 0.35),
+            FieldDef.num("lavaHp", "岩浆按键血量", 1),
+            FieldDef.num("lavaBurnDelay", "岩浆灼烧延迟", 1),
+            FieldDef.num("lavaDamage", "岩浆每次扣血", 1),
+            FieldDef.num("lavaDamageInterval", "岩浆扣血间隔", 1),
+            FieldDef.num("lavaDeathTime", "岩浆死亡时长", 0.5),
+            FieldDef.num("lavaDeathParticles", "岩浆死亡粒子数", 8),
+            FieldDef.num("lavaSfxVolume", "岩浆音效音量", 0.5),
+            FieldDef.num("lavaSfxMax", "岩浆音效并发上限", 500),
         )),
     )
 
@@ -300,7 +375,15 @@ object RenderConfigData {
 
     private val colorKeys: Set<String> = allFields.filter { it.type is FieldType.Color }.map { it.key }.toSet()
     /** 这三个在引擎里是 `#RRGGBB` 字符串，不是 rgb 数组，不能套 hexToRgb。 */
-    private val stringColorKeys = setOf("notecolor", "hitcolor", "linecolor")
+    private val stringColorKeys = setOf(
+        "notecolor", "hitcolor", "linecolor",
+        "hitFxColorTap", "hitFxColorDrag", "hitFxColorHold", "hitFxColorFlick",
+    )
+    /** 引擎里是 `Option<[f32;3]>` 的可空颜色：空串必须传 null，绝不能回退成白色。 */
+    private val optionalColorKeys = setOf(
+        "solidBg",
+        "blockAreaEdgeColor", "blockAreaGlowColor", "blockAreaSparkColor", "blockAreaNoiseTint",
+    )
 
     init {
         reset()
@@ -388,9 +471,8 @@ object RenderConfigData {
             val coerced: Any? = when {
                 // notecolor/hitcolor/linecolor 在引擎里是 `#RRGGBB` 字符串（非 Option），空串照传。
                 key in stringColorKeys -> value?.toString()?.trim().orEmpty()
-                // solidBg 是引擎里唯一 Option<[f32;3]>：为空必须传 null。
-                // 传 [1,1,1] 会铺满白底，而且让 renderBg 开关永远进不去（solid_bg 优先）。
-                key == "solidBg" -> {
+                // Option<[f32;3]> 的可空颜色：为空必须传 null，不能回退成白色。
+                key in optionalColorKeys -> {
                     val s = value?.toString()?.trim().orEmpty()
                     if (s.isEmpty()) JSONObject.NULL else hexToRgb(s)
                 }

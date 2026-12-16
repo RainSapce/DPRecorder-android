@@ -106,7 +106,11 @@ enum class Part(val label: String, val nav: List<String>, val home: String) {
     Render("Render", listOf("渲染", "批量", "任务"), "渲染"),
 
     /** 谱面编辑与工具：编辑窗口 / 谱面修改 / 噪域播放器 / Malody 导入。 */
-    Editor("Editor", listOf("编辑窗口", "谱面修改", "噪域播放器", "Malody 导入"), "编辑窗口");
+    Editor(
+        "Editor",
+        listOf("编辑窗口", "谱面修改", "分数计算器", "噪域播放器", "Malody 导入", "Berry 导入", "Pjsk 导入"),
+        "编辑窗口",
+    );
 
     companion object {
         /** 由当前页面的标签反查它属于哪一部分（设置页两边共用，归 Render）。 */
@@ -135,6 +139,8 @@ private fun navIcon(label: String): ImageVector = when (label) {
     "任务" -> Icons.Outlined.CheckCircle
     "编辑窗口" -> Icons.Outlined.Edit
     "谱面修改" -> Icons.Outlined.Build
+    "分数计算器" -> Icons.Outlined.Star
+    "Berry 导入", "Pjsk 导入" -> Icons.Outlined.Add
     "噪域播放器" -> Icons.Outlined.PlayArrow
     "Malody 导入" -> Icons.Outlined.Add
     "设置" -> Icons.Outlined.Settings

@@ -6,7 +6,7 @@
 //! 两条命令都是**同步**的：转一张谱面通常几十毫秒，界面侧放到 IO 线程调用即可。
 
 use crate::dpe::noise_player::VideoSource as _;
-use crate::dpe::{ffmpeg_source::FfmpegSource, malody, noise_player};
+use crate::dpe::{berry, ffmpeg_source::FfmpegSource, malody, noise_player, pjsk, score_calc};
 use crate::{json_str, log_error, string_from_java, to_jstring};
 use ndk_sys::{jboolean, jclass, jfloat, jint, jstring, JNIEnv};
 use std::path::Path;
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_convertMalody(
 ///
 /// 手写 zip 写出而不是引 `zip` crate：Android 这边只需要「不压缩地一个个写进去」——
 /// 谱面包里的音频与曲绘本来就已是压缩格式，再压一遍既慢又几乎没有收益。
-fn write_pez(dest: &Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+pub(crate) fn write_pez(dest: &Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     use std::io::Write as _;
 
     let mut out = std::io::BufWriter::new(std::fs::File::create(dest)?);
@@ -276,5 +276,240 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_noiseProgress(
         p.frame,
         p.frames
     );
+    to_jstring(&json)
+}
+
+// ─────────────────────────── DPE 工具：Berry / PJSK 转谱（1.4.0） ───────────────────────────
+
+fn err_json(msg: impl AsRef<str>) -> String {
+    format!(r#"{{"error":{}}}"#, json_str(msg.as_ref()))
+}
+
+/// 探明一份 Berry Melody 输入里能转什么。返回 `Probe` 的 JSON 或 `{"error":"..."}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_probeBerry(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let source = berry::Source::open(Path::new(&path))?;
+        Ok(serde_json::to_string(&source.probe()?)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("probeBerry 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 转换 Berry 第 `chart` 张谱面，落成 `<output_dir>/<名字>.pez`。返回 `{"name","notes","path"}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_convertBerry(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+    chart: jint,
+    output_dir: jstring,
+    line_y: jfloat,
+    speed: jfloat,
+    width: jfloat,
+    level: jfloat,
+    delay: jfloat,
+) -> jstring {
+    let path = string_from_java(path);
+    let out_dir = string_from_java(output_dir);
+    let json = (|| -> anyhow::Result<String> {
+        let options = berry::Options {
+            line_y: line_y as f32,
+            speed: speed as f64,
+            width: width as f64,
+            level: level as f32,
+            delay: delay as f64,
+        };
+        let source = berry::Source::open(Path::new(&path))?;
+        let output = source.convert(chart.max(0) as usize, options)?;
+        let dir = Path::new(&out_dir);
+        std::fs::create_dir_all(dir)?;
+        let dest = berry::output_path(dir, &output.name);
+        write_pez(&dest, &output.files)?;
+        Ok(serde_json::json!({
+            "name": output.name,
+            "notes": output.notes,
+            "path": dest.to_string_lossy(),
+        })
+        .to_string())
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("convertBerry 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 探明一份 Project SEKAI 输入里能转什么。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_probePjsk(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let source = pjsk::Source::open(Path::new(&path))?;
+        Ok(serde_json::to_string(&source.probe()?)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("probePjsk 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 转换 PJSK 第 `chart` 张谱面，落成 `<output_dir>/<名字>.pez`。返回 `{"name","notes","path"}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_convertPjsk(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+    chart: jint,
+    output_dir: jstring,
+    line_y: jfloat,
+    speed: jfloat,
+    width: jfloat,
+    drag_width: jfloat,
+    level: jfloat,
+    delay: jfloat,
+) -> jstring {
+    let path = string_from_java(path);
+    let out_dir = string_from_java(output_dir);
+    let json = (|| -> anyhow::Result<String> {
+        let options = pjsk::Options {
+            line_y: line_y as f32,
+            speed: speed as f64,
+            width: width as f64,
+            drag_width: drag_width as f64,
+            level: level as f32,
+            delay: delay as f64,
+        };
+        let source = pjsk::Source::open(Path::new(&path))?;
+        let output = source.convert(chart.max(0) as usize, options)?;
+        let dir = Path::new(&out_dir);
+        std::fs::create_dir_all(dir)?;
+        let dest = pjsk::output_path(dir, &output.name);
+        write_pez(&dest, &output.files)?;
+        Ok(serde_json::json!({
+            "name": output.name,
+            "notes": output.notes,
+            "path": dest.to_string_lossy(),
+        })
+        .to_string())
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("convertPjsk 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+// ─────────────────────────── DPE 工具：分数计算器（1.4.0） ───────────────────────────
+
+/// 读谱面：返回谱面信息 + 各键型数量（`ScoreChartInfo` JSON）。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_scoreCalcProbe(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let info = score_calc::probe_sync(path)?;
+        Ok(serde_json::to_string(&info)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("scoreCalcProbe 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 按目标分算候选策略：返回 `Vec<StrategyOption>` 的 JSON 数组。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_scoreCalcPlan(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+    score_total: jint,
+    target_score: jint,
+    limit: jint,
+) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let list = score_calc::plan_sync(
+            path,
+            score_total.max(0) as u32,
+            target_score.max(0) as u32,
+            limit.clamp(1, 24) as usize,
+        )?;
+        Ok(serde_json::to_string(&list)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("scoreCalcPlan 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 把选中的策略写进新谱面包，返回产物路径 JSON 字符串（`"路径"`）或 `{"error":".."}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_scoreCalcWrite(
+    _: JNIEnv,
+    _: jclass,
+    source: jstring,
+    name: jstring,
+    note_count: jint,
+    perfect: jint,
+    good: jint,
+    bad: jint,
+    miss: jint,
+    max_combo: jint,
+    notes_json: jstring,
+    score_total: jint,
+    target_score: jint,
+    output_dir: jstring,
+) -> jstring {
+    let source = string_from_java(source);
+    let name = string_from_java(name);
+    let notes_text = string_from_java(notes_json);
+    let out_dir = string_from_java(output_dir);
+    let json = (|| -> anyhow::Result<String> {
+        let notes: Vec<dps::score::PlannedNote> = serde_json::from_str(&notes_text)
+            .map_err(|err| anyhow::anyhow!("策略按键列表解析失败：{err}"))?;
+        let option = score_calc::StrategyInput {
+            name,
+            note_count: note_count.max(0) as u32,
+            counts: [
+                perfect.max(0) as u32,
+                good.max(0) as u32,
+                bad.max(0) as u32,
+                miss.max(0) as u32,
+            ],
+            max_combo: max_combo.max(0) as u32,
+            notes,
+        };
+        let path = score_calc::write_sync(
+            source,
+            option,
+            score_total.max(0) as u32,
+            target_score.max(0) as u32,
+            out_dir,
+        )?;
+        Ok(serde_json::to_string(&path)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("scoreCalcWrite 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
     to_jstring(&json)
 }

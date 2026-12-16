@@ -94,6 +94,63 @@ object NativeEngine {
         width: Float,
     ): String
 
+    // ── DPE 工具：Berry Melody / Project SEKAI 转谱（1.4.0） ─────────────
+
+    /** 探明一份 Berry Melody 输入（`.txt` / 谱面文件夹 / zip）里能转什么。 */
+    external fun probeBerry(path: String): String
+
+    /** 转换 Berry 第 [chart] 张谱面，产物写成 `<outputDir>/<名字>.pez`。 */
+    external fun convertBerry(
+        path: String,
+        chart: Int,
+        outputDir: String,
+        lineY: Float,
+        speed: Float,
+        width: Float,
+        level: Float,
+        delay: Float,
+    ): String
+
+    /** 探明一份 PJSK 谱面包（`manifest.json` + `score.json`）里能转什么。 */
+    external fun probePjsk(path: String): String
+
+    /** 转换 PJSK 第 [chart] 张谱面，产物写成 `<outputDir>/<名字>.pez`。 */
+    external fun convertPjsk(
+        path: String,
+        chart: Int,
+        outputDir: String,
+        lineY: Float,
+        speed: Float,
+        width: Float,
+        dragWidth: Float,
+        level: Float,
+        delay: Float,
+    ): String
+
+    // ── DPE 工具：分数计算器（1.4.0） ──────────────────────────────────
+
+    /** 读谱面：返回谱面信息 + 各键型数量（`ScoreChartInfo` JSON）。 */
+    external fun scoreCalcProbe(path: String): String
+
+    /** 按目标分算候选策略：返回 `StrategyOption[]` JSON 数组或 `{"error":".."}`。 */
+    external fun scoreCalcPlan(path: String, scoreTotal: Int, targetScore: Int, limit: Int): String
+
+    /** 把选中的策略写进 `<outputDir>/<名字>.pez`，返回 JSON 字符串（路径）或 `{"error":".."}`。 */
+    external fun scoreCalcWrite(
+        source: String,
+        name: String,
+        noteCount: Int,
+        perfect: Int,
+        good: Int,
+        bad: Int,
+        miss: Int,
+        maxCombo: Int,
+        notesJson: String,
+        scoreTotal: Int,
+        targetScore: Int,
+        outputDir: String,
+    ): String
+
     // ── DPE 工具：噪域播放器 ──────────────────────────────────────────
     //
     // 取色与谱面生成在 Rust 侧（`dpe/noise_player.rs`，桌面端原样搬来）；抽帧也回到

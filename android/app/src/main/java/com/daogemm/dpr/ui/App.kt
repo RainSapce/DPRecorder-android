@@ -59,6 +59,12 @@ sealed interface Route {
     data object NoisePlayer : Route
     /** Malody 导入：`.mc` / `.pez` 转成 Phira 谱面。 */
     data object MalodyImport : Route
+    /** 分数计算器：按目标分数反推判定策略，写成新谱面包（1.4.0）。 */
+    data object ScoreCalc : Route
+    /** Berry Melody 转谱（1.4.0）。 */
+    data object BerryImport : Route
+    /** Project SEKAI 转谱（1.4.0）。 */
+    data object PjskImport : Route
 }
 
 /** 游玩期间由引擎推上来的实时状态，HUD 直接读它。 */
@@ -437,6 +443,15 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         onTab = { tab -> route = routeForTab(tab) },
                         initialUri = malodyUri,
                     )
+                    Route.ScoreCalc -> ScoreCalcScreen(
+                        onTab = { tab -> route = routeForTab(tab) },
+                    )
+                    Route.BerryImport -> BerryImportScreen(
+                        onTab = { tab -> route = routeForTab(tab) },
+                    )
+                    Route.PjskImport -> PjskImportScreen(
+                        onTab = { tab -> route = routeForTab(tab) },
+                    )
                     is Route.Play -> Unit
                 }
                 }
@@ -490,5 +505,8 @@ fun routeForTab(tab: String): Route = when (tab) {
     "谱面修改" -> Route.ChartMod
     "噪域播放器" -> Route.NoisePlayer
     "Malody 导入" -> Route.MalodyImport
+    "分数计算器" -> Route.ScoreCalc
+    "Berry 导入" -> Route.BerryImport
+    "Pjsk 导入" -> Route.PjskImport
     else -> Route.Render
 }
