@@ -56,13 +56,19 @@ const {
   chartModRandomPos, chartModRandomPosRange, chartModSpreadHold, chartModSpreadHoldNoteType,
   chartModSpreadHoldInterval, chartModExtendHold, chartModExtendHoldBlank, chartModCopy,
   chartModCopyTimes, chartModCopyOffset, chartModOrder,
-  // 互斥那一类里还有「定轨谱面」与「固定流速」，它们的开关在渲染页隐藏的「测试」分区里，
+  // 互斥那一类里还有「定轨谱面」与「固定流速」，它们的开关在渲染页隐藏的「测试」/「更多」分区里，
   // 本页不画它们，但互斥判断要用到，所以照样取出来喂给下面的顺序表
   fixedLaneChart, chartModFixedSpeed,
+  // 「旋转式谱面」本页也画（开关与参数在下面「谱面修改」分区里），同样是单独一类
+  rotaryChart, rotaryChartSpeed, rotaryChartRadius, rotaryChartOverlap,
+  rotaryChartOffset, rotaryChartArc,
+  // 「扫线式谱面」同样是单独一类，开关与参数也画在下面「谱面修改」分区里
+  sweepChart, sweepChartSpeed, sweepChartSafe, sweepChartWindow, sweepChartFade, sweepChartEarlyAlpha,
+  sweepChartHintDirection,
 } = uiRefs;
 
 /**
- * 「谱面融合」：把勾中的同一首歌的几个难度拼成一张谱面。
+ * 「谱面融合」：把勾中的几张谱面拼成一张，最后勾的那张当基谱（音乐、曲绘、曲名都取它）。
  *
  * 它不是渲染配置里的一项（dps 没有对应的开关，融合发生在生成这一步），所以开关只是本页的
  * 局部状态、不随预设走；但互斥关系照样生效，规则与另外几类一样交给 `config/chartModOrder`。
@@ -94,6 +100,8 @@ const { chartModIndex, syncChartModOrder } = useChartModOrder({
   chartModOrder,
   pureConfigChart,
   fixedLaneChart,
+  rotaryChart,
+  sweepChart,
   chartModHide,
   chartModArrange,
   chartModFixedSpeed,
@@ -198,15 +206,14 @@ async function refreshOutputs() {
 }
 
 /** 预览：谱面包起预览窗口（主程序带 `dpe-preview` 参数），采音对比的文件夹直接用资源管理器打开
- *  ——它里面是两张谱面，选哪张预览得由用户自己挑。 */
+ *  ——它里面是两张谱面，选哪张预览得由用户自己挑。
+ *  预览的渲染配置由后端定成「默认值 + 谱面包自带的 `config.toml`」，与界面上的设置无关。 */
 function openOutput(row: OutputRow) {
   if (row.isDir) {
     invoke('open_dir', { path: row.path }).catch(toastError);
     return;
   }
-  // 把界面上的这份渲染配置一起给过去，预览窗口的画面才跟 DPR 自己的预览一致
-  const config = workingConfig.value?.config ?? DEFAULT_RENDER_CONFIG;
-  invoke('dpe_preview', { path: row.path, config }).catch(toastError);
+  invoke('dpe_preview', { path: row.path }).catch(toastError);
 }
 
 function openOutputDir() {
@@ -301,9 +308,15 @@ const activeKeys = computed<string[]>(() => {
 
 const isPureConfig = computed(() => slot('pureConfigChart') === true);
 
+/** 「旋转式谱面」「扫线式谱面」：与纯配置谱面一样是单独一类，生成时只写自己这一套键 */
+const isRotaryChart = computed(() => slot('rotaryChart') === true);
+const isSweepChart = computed(() => slot('sweepChart') === true);
+
 /** 生效的修改名，按落地顺序 —— 文件名后缀与包里的难度文本都照它拼 */
 const modLabels = computed<string[]>(() => {
   if (isPureConfig.value) return [t('pure-config-chart')];
+  if (isRotaryChart.value) return [t('rotary-chart')];
+  if (isSweepChart.value) return [t('sweep-chart')];
   if (chartModMerge.value) return [t('chart-mod-merge')];
   if (chartModCompare.value) return [t('chart-mod-compare')];
   return activeKeys.value.map((key) => t(MOD_LABELS[key] ?? key));
@@ -326,7 +339,12 @@ const generateSuffix = computed(() => {
 const canGenerate = computed(
   () =>
     selectedPaths.value.length > 0 &&
-    (isPureConfig.value || chartModMerge.value || chartModCompare.value || activeKeys.value.length > 0),
+    (isPureConfig.value ||
+      isRotaryChart.value ||
+      isSweepChart.value ||
+      chartModMerge.value ||
+      chartModCompare.value ||
+      activeKeys.value.length > 0),
 );
 
 const generating = ref(false);
@@ -343,18 +361,18 @@ function pickedSameSong(picked: RenderChart[]): boolean {
 }
 
 /**
- * 「谱面融合」：判据与批量页的融合一致 —— 至少两张、曲名与音乐文件都对得上。
+ * 「谱面融合」：至少两张，**最后勾的那张当基谱**（音乐、曲绘、曲名、谱面文件都取它），
+ * 先勾只贡献判定线与按键；几张谱面可以是不同的歌。
  *
- * 这几句先在前端判一遍只为能说清是哪两张对不上（后端 `dpe_merge_charts` 还会再判一次）。
+ * 勾选顺序靠 `selectSeq` 认（见 `BatchView`）——列表顺序会被排序与筛选挪动，认不出先后。
+ * 后端 `dpe_merge_charts` 按同一个顺序取最后一张当基谱，格式不一致时才报错。
  */
 async function generateMerged() {
-  const picked = chartList.value.filter((chart) => chart.isSelect);
+  const picked = chartList.value
+    .filter((chart) => chart.isSelect)
+    .sort((a, b) => (a.selectSeq ?? 0) - (b.selectSeq ?? 0));
   if (picked.length < 2) {
     toastError(t('merge-need-two'));
-    return;
-  }
-  if (!pickedSameSong(picked)) {
-    toastError(t('merge-not-same-song'));
     return;
   }
 
@@ -422,7 +440,20 @@ async function generate() {
     await generateCompared();
     return;
   }
-  const entries: Record<string, unknown> = {};
+  // 互斥那一类里除自己以外的开关一并写 false：源谱面包可能自带一份 `config.toml`（上次生成的结果），
+  // 只覆盖自己那一项的话，旧的那一类会留在包里 —— dps 的 `Mods::from_config` 按固定次序只取第一个
+  // 开着的，先命中的那一类会把这次的修改整个顶掉，看起来就是「选了不算数」。
+  const entries: Record<string, unknown> = {
+    pureConfigChart: false,
+    fixedLaneChart: false,
+    rotaryChart: false,
+    sweepChart: false,
+    chartModHide: false,
+    chartModArrange: false,
+    chartModFixedSpeed: false,
+    // 旧包里的修改链次序也一并清掉：开关都关了，留着只会让文件名 / 难度后缀看起来还在上一类上
+    chartModOrder: [],
+  };
   if (isPureConfig.value) {
     Object.assign(entries, {
       pureConfigChart: true,
@@ -436,6 +467,25 @@ async function generate() {
       pureConfigChartNoiseDelay: slot('pureConfigChartNoiseDelay'),
       pureConfigChartLineY: slot('pureConfigChartLineY'),
       pureConfigChartSpeed: slot('pureConfigChartSpeed'),
+    });
+  } else if (isRotaryChart.value) {
+    Object.assign(entries, {
+      rotaryChart: true,
+      rotaryChartSpeed: slot('rotaryChartSpeed'),
+      rotaryChartRadius: slot('rotaryChartRadius'),
+      rotaryChartOverlap: slot('rotaryChartOverlap'),
+      rotaryChartOffset: slot('rotaryChartOffset'),
+      rotaryChartArc: slot('rotaryChartArc'),
+    });
+  } else if (isSweepChart.value) {
+    Object.assign(entries, {
+      sweepChart: true,
+      sweepChartSpeed: slot('sweepChartSpeed'),
+      sweepChartSafe: slot('sweepChartSafe'),
+      sweepChartWindow: slot('sweepChartWindow'),
+      sweepChartFade: slot('sweepChartFade'),
+      sweepChartEarlyAlpha: slot('sweepChartEarlyAlpha'),
+      sweepChartHintDirection: slot('sweepChartHintDirection'),
     });
   } else {
     for (const spec of MOD_SPECS) {
@@ -502,14 +552,15 @@ onMounted(async () => {
       <!-- ===== 配置 =====
            这些功能同属一层：谱面文件不动，只改内存里刚解析出来的判定线与按键，所以预览、渲染、分屏
            走的是同一份转换，dps 里的入口只有一个（`Chart::apply_chart_mods`）。
-           **七类互斥**：纯配置谱面 / 定轨谱面 / 隐藏按键 / 陈列按键 / 固定流速 / 谱面融合 / 按键那一类，
+           **各类互斥**：纯配置谱面 / 定轨谱面 / 隐藏按键 / 旋转式谱面 / 扫线式谱面 / 陈列按键 / 固定流速 / 谱面融合 /
+           采音对比 / 按键那一类，
            同一时刻只有一类生效 —— 勾上哪一类，另外几类整个关掉（见 `config/chartModOrder`）。这几类各自
            都是把整张谱面重排一遍（或整体改可见性），叠在一起只会互相覆盖，所以不给选。
            按键那一类（按键替换、随机、随机位置、长条填充、长条延长、复制音符）内部**可以同时开**，
            落地顺序就是界面上勾选的先后：勾上的那一项追加到顺序表末尾，齿轮左边那个数字就是它在这一次
            转换里的次序。配置里记着这张表（`chartModOrder`），dps 按同一个次序逐个落地 —— 先开哪个，
            后面的功能就在它改完的谱面上再改一遍。载入预设 / 手改 config.toml 里没这张表时按下面这个行序补齐。
-           只有按键那一类有齿轮序号；纯配置谱面、隐藏按键、陈列按键都是单独一步。每一行左边 ✅/❌ 是
+           只有按键那一类有齿轮序号；纯配置谱面、隐藏按键、旋转式谱面、扫线式谱面、陈列按键都是单独一步。每一行左边 ✅/❌ 是
            这一项的开关、齿轮里是它的参数。 -->
       <PhiSection id="sec-chart-mod" :title="t('chart-mod')">
         <div class="cfg-grid">
@@ -517,61 +568,93 @@ onMounted(async () => {
              横向位置；判定时刻接近竖直的按键另分到左右两条竖判定线上；判定时刻落在噪域里的按键
              在它周围长出一块噪域矩形。开关与它的参数（判定线高度 / 按键流速 / 竖判定线的两个参数 /
              按键噪域与它的四个参数：矩形高度 / 矩形宽度 / 时间窗 / 延后视窗）同处这一个齿轮弹窗里。 -->
-        <PhiSubMenu id="sec3-pure-config" :label="t('pure-config-chart')" :tip="t('pure-config-chart-tip')" v-model="pureConfigChart">
+        <PhiSubMenu field="pureConfigChart" :default-value="DEFAULT_RENDER_CONFIG.pureConfigChart" id="sec3-pure-config" :label="t('pure-config-chart')" :tip="t('pure-config-chart-tip')" v-model="pureConfigChart">
           <div class="cfg-grid">
-            <CfgSwitch :label="t('pure-config-chart-side-lines')" v-model="pureConfigChartSideLines" :tip="t('pure-config-chart-side-lines-tip')" />
-            <CfgSwitch :label="t('pure-config-chart-noise')" v-model="pureConfigChartNoise" :tip="t('pure-config-chart-noise-tip')" />
-            <CfgField :label="t('pure-config-chart-line-y')" :tip="t('pure-config-chart-line-y-tip')"><v-text-field density="compact" hide-details="auto" v-model="pureConfigChartLineY" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-speed')" :tip="t('pure-config-chart-speed-tip')"><v-text-field density="compact" hide-details="auto" v-model="pureConfigChartSpeed" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-side-x')" :tip="t('pure-config-chart-side-x-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartSideLines" v-model="pureConfigChartSideX" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-angle')" :tip="t('pure-config-chart-angle-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartSideLines" v-model="pureConfigChartAngle" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero, RULES.less100]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-noise-height')" :tip="t('pure-config-chart-noise-height-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseHeight" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-noise-width')" :tip="t('pure-config-chart-noise-width-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseWidth" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-noise-time')" :tip="t('pure-config-chart-noise-time-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseTime" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
-            <CfgField :label="t('pure-config-chart-noise-delay')" :tip="t('pure-config-chart-noise-delay-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseDelay" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgSwitch :label="t('pure-config-chart-side-lines')" v-model="pureConfigChartSideLines" :tip="t('pure-config-chart-side-lines-tip')" field="pureConfigChartSideLines" />
+            <CfgSwitch :label="t('pure-config-chart-noise')" v-model="pureConfigChartNoise" :tip="t('pure-config-chart-noise-tip')" field="pureConfigChartNoise" />
+            <CfgField :label="t('pure-config-chart-line-y')" :tip="t('pure-config-chart-line-y-tip')" field="pureConfigChartLineY"><v-text-field density="compact" hide-details="auto" v-model="pureConfigChartLineY" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-speed')" :tip="t('pure-config-chart-speed-tip')" field="pureConfigChartSpeed"><v-text-field density="compact" hide-details="auto" v-model="pureConfigChartSpeed" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-side-x')" :tip="t('pure-config-chart-side-x-tip')" field="pureConfigChartSideX"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartSideLines" v-model="pureConfigChartSideX" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-angle')" :tip="t('pure-config-chart-angle-tip')" field="pureConfigChartAngle"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartSideLines" v-model="pureConfigChartAngle" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero, RULES.less100]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-noise-height')" :tip="t('pure-config-chart-noise-height-tip')" field="pureConfigChartNoiseHeight"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseHeight" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-noise-width')" :tip="t('pure-config-chart-noise-width-tip')" field="pureConfigChartNoiseWidth"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseWidth" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-noise-time')" :tip="t('pure-config-chart-noise-time-tip')" field="pureConfigChartNoiseTime"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseTime" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('pure-config-chart-noise-delay')" :tip="t('pure-config-chart-noise-delay-tip')" field="pureConfigChartNoiseDelay"><v-text-field density="compact" hide-details="auto" :disabled="!pureConfigChartNoise" v-model="pureConfigChartNoiseDelay" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
         <!-- 「隐藏按键」：按键整颗不画出来，判定照常按时间那条链路走（不搬 modify 的隐藏机制，
              而是在渲染前给按键打一个「不画」的标记）。没有齿轮、也没有序号 —— 它是单独一类，
              与纯配置谱面 / 定轨谱面 / 陈列按键 / 按键那一类互斥。 -->
-        <CfgSwitch :label="t('chart-mod-hide')" v-model="chartModHide" :tip="t('chart-mod-hide-tip')" />
+        <CfgSwitch :label="t('chart-mod-hide')" v-model="chartModHide" :tip="t('chart-mod-hide-tip')" field="chartModHide" />
+        <!-- 「旋转式谱面」：把整张谱面盘成一个圆 —— 每个按键按自己的判定时刻钉在圆周上，一条穿过圆心
+             的长判定线以固定角速度扫过它们（见 dps 的 `core::rotary`）。它也是单独一类：没有齿轮序号，
+             与纯配置谱面 / 定轨谱面 / 隐藏按键 / 陈列按键 / 固定流速 / 按键那一类互斥（规则见
+             `config/chartModOrder`）。参数：角速度（度/秒，负数反向）/ 圆半径 / 是否允许按键重叠 /
+             同一时刻多押按键沿半径的层间距（关掉重叠按键才用得上）/ 长按是否贴着圆周画成弧。 -->
+        <PhiSubMenu field="rotaryChart" :default-value="DEFAULT_RENDER_CONFIG.rotaryChart" id="sec3-rotary-chart" :label="t('rotary-chart')" :tip="t('rotary-chart-tip')" v-model="rotaryChart">
+          <div class="cfg-grid">
+            <CfgField :label="t('rotary-chart-speed')" :tip="t('rotary-chart-speed-tip')" field="rotaryChartSpeed"><v-text-field density="compact" hide-details="auto" v-model="rotaryChartSpeed" type="number" :rules="[RULES.notEmpty, RULES.number]"></v-text-field></CfgField>
+            <CfgField :label="t('rotary-chart-radius')" :tip="t('rotary-chart-radius-tip')" field="rotaryChartRadius"><v-text-field density="compact" hide-details="auto" v-model="rotaryChartRadius" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgSwitch :label="t('rotary-chart-overlap')" v-model="rotaryChartOverlap" :tip="t('rotary-chart-overlap-tip')" field="rotaryChartOverlap" />
+            <CfgSwitch :label="t('rotary-chart-arc')" v-model="rotaryChartArc" :tip="t('rotary-chart-arc-tip')" field="rotaryChartArc" />
+            <CfgField :label="t('rotary-chart-offset')" :tip="t('rotary-chart-offset-tip')" field="rotaryChartOffset"><v-text-field density="compact" hide-details="auto" :disabled="rotaryChartOverlap" v-model="rotaryChartOffset" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+          </div>
+        </PhiSubMenu>
+        <!-- 「扫线式谱面」：按键留在原来的横坐标上，一条横贯屏幕的判定线沿纵向来回扫过它们 —— 扫到某颗
+              按键的纵坐标时正好是它的判定时刻（见 dps 的 `core::sweep`）。同样是单独一类：没有齿轮序号，
+              与纯配置谱面 / 定轨谱面 / 旋转式谱面 / 隐藏按键 / 陈列按键 / 固定流速 / 按键那一类互斥。
+              参数：扫动速度（屏幕高度/秒）/ 安全区（占屏高的比例，两条半透明判定线标出折返位置）/
+              浮现开始（判定前几轮开始淡入）/ 浮现结束（判定前几轮完全显现，也是可见范围）/
+              双押提示方向（开着时按键皮肤跟着扫向走：往下扫的那一趟用多押版，关掉后与普通谱面一样
+              只看多押提示）；提前露出、属于另一扫向的按键先半透明，掉头后恢复。 -->
+        <PhiSubMenu field="sweepChart" :default-value="DEFAULT_RENDER_CONFIG.sweepChart" id="sec3-sweep-chart" :label="t('sweep-chart')" :tip="t('sweep-chart-tip')" v-model="sweepChart">
+          <div class="cfg-grid">
+            <CfgField :label="t('sweep-chart-speed')" :tip="t('sweep-chart-speed-tip')" field="sweepChartSpeed"><v-text-field density="compact" hide-details="auto" v-model="sweepChartSpeed" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('sweep-chart-safe')" :tip="t('sweep-chart-safe-tip')" field="sweepChartSafe"><v-text-field density="compact" hide-details="auto" v-model="sweepChartSafe" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('sweep-chart-fade')" :tip="t('sweep-chart-fade-tip')" field="sweepChartFade"><v-text-field density="compact" hide-details="auto" v-model="sweepChartFade" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('sweep-chart-window')" :tip="t('sweep-chart-window-tip')" field="sweepChartWindow"><v-text-field density="compact" hide-details="auto" v-model="sweepChartWindow" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('sweep-chart-early-alpha')" :tip="t('sweep-chart-early-alpha-tip')" field="sweepChartEarlyAlpha"><v-text-field density="compact" hide-details="auto" v-model="sweepChartEarlyAlpha" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgSwitch :label="t('sweep-chart-hint-direction')" v-model="sweepChartHintDirection" :tip="t('sweep-chart-hint-direction-tip')" field="sweepChartHintDirection" />
+          </div>
+        </PhiSubMenu>
         <!-- 「陈列按键」会把整张谱面收到一条基准线上，等于重排一遍，所以它和纯配置谱面 / 定轨
              谱面 / 隐藏按键 / 固定流速一样是单独一类：没有序号，与上面那几类互斥（见本分区开头的注释）。 -->
         <!-- 再往后是按键那六个功能（见 dps 的 `core::chart_mod`），各占一个齿轮弹窗、开关就是齿轮
              左边那个 ✅/❌。它们可以同时开，齿轮左边那个数字是这一次转换里的落地次序（1 = 最先落地），
              顺序就是勾选的先后，见本分区开头的注释。 -->
-        <PhiSubMenu id="sec3-chart-mod-arrange" :label="t('chart-mod-arrange')" :tip="t('chart-mod-arrange-tip')" v-model="chartModArrange">
+        <PhiSubMenu field="chartModArrange" :default-value="DEFAULT_RENDER_CONFIG.chartModArrange" id="sec3-chart-mod-arrange" :label="t('chart-mod-arrange')" :tip="t('chart-mod-arrange-tip')" v-model="chartModArrange">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-arrange-gap')" :tip="t('chart-mod-arrange-gap-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeGap" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
-            <CfgField :label="t('chart-mod-arrange-line-y')" :tip="t('chart-mod-arrange-line-y-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeLineY" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
-            <CfgField :label="t('chart-mod-arrange-speed')" :tip="t('chart-mod-arrange-speed-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeSpeed" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-arrange-gap')" :tip="t('chart-mod-arrange-gap-tip')" field="chartModArrangeGap"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeGap" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-arrange-line-y')" :tip="t('chart-mod-arrange-line-y-tip')" field="chartModArrangeLineY"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeLineY" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-arrange-speed')" :tip="t('chart-mod-arrange-speed-tip')" field="chartModArrangeSpeed"><v-text-field density="compact" hide-details="auto" v-model="chartModArrangeSpeed" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
-        <!-- 「谱面融合」：把勾中的同一首歌的几个难度拼成一张谱面（判据与批量页的融合一致：
-             至少两张、曲名与音乐文件都对得上、格式相同），产出照样落在本页的输出表里。
+        <!-- 「谱面融合」：把勾中的几张谱面拼成一张（至少两张、格式相同，可以不是同一首歌），
+             产出照样落在本页的输出表里。**最后勾的那张当基谱**：包里的音乐、曲绘、曲名与谱面文件
+             都取它，先勾的只贡献判定线与按键，谱师一律写 `DPEditor`。
              整张拼一张，所以它和上面几类、下面按键那一类互斥；它不改 dps 的配置，
              没有齿轮、没有序号，也不进 `chartModOrder`。 -->
-        <CfgSwitch :label="t('chart-mod-merge')" :tip="t('chart-mod-merge-tip')" v-model="chartModMerge" />
+        <CfgSwitch :label="t('chart-mod-merge')" :tip="t('chart-mod-merge-tip')" v-model="chartModMerge" :default="false" />
         <!-- 「采音对比」：正好两张同一首歌的谱面，按判定时刻比一遍，独有的按键各染一色。
               颜色写进谱面 JSON 的 `tint`（rpe）/ `color`（官方格式），白色等于不染色；产出是
               输出表里的一个文件夹，里面放着两张可以直接预览 / 导入的 `.pez`。
               它同样整张谱面一起重写，所以与上面几类、下面按键那一类互斥，也没有齿轮序号。 -->
-        <PhiSubMenu id="sec3-chart-mod-compare" :label="t('chart-mod-compare')" :tip="t('chart-mod-compare-tip')" v-model="chartModCompare">
+        <PhiSubMenu id="sec3-chart-mod-compare" :label="t('chart-mod-compare')" :tip="t('chart-mod-compare-tip')" :default-value="false" v-model="chartModCompare">
           <!-- 三个色号各占一整行：左侧条目名、右侧「色块 + #RRGGBB」，三行左右边缘对齐。 -->
           <div class="cfg-grid">
-            <CfgField full :label="t('chart-mod-compare-common')" :tip="t('chart-mod-compare-common-tip')">
+            <CfgField full :label="t('chart-mod-compare-common')" :tip="t('chart-mod-compare-common-tip')" :default="'#FFFFFF'">
               <div class="compare-color">
                 <span class="compare-color__swatch" :style="{ background: swatchColor(compareCommon) }"></span>
                 <v-text-field class="compare-color__input" density="compact" hide-details="auto" maxlength="7" v-model="compareCommon" :rules="[RULES.hexColorOptional]"></v-text-field>
               </div>
             </CfgField>
-            <CfgField full :label="t('chart-mod-compare-first')" :tip="t('chart-mod-compare-first-tip')">
+            <CfgField full :label="t('chart-mod-compare-first')" :tip="t('chart-mod-compare-first-tip')" :default="'#FF5252'">
               <div class="compare-color">
                 <span class="compare-color__swatch" :style="{ background: swatchColor(compareFirst) }"></span>
                 <v-text-field class="compare-color__input" density="compact" hide-details="auto" maxlength="7" v-model="compareFirst" :rules="[RULES.hexColorOptional]"></v-text-field>
               </div>
             </CfgField>
-            <CfgField full :label="t('chart-mod-compare-second')" :tip="t('chart-mod-compare-second-tip')">
+            <CfgField full :label="t('chart-mod-compare-second')" :tip="t('chart-mod-compare-second-tip')" :default="'#F43FFF'">
               <div class="compare-color">
                 <span class="compare-color__swatch" :style="{ background: swatchColor(compareSecond) }"></span>
                 <v-text-field class="compare-color__input" density="compact" hide-details="auto" maxlength="7" v-model="compareSecond" :rules="[RULES.hexColorOptional]"></v-text-field>
@@ -580,41 +663,41 @@ onMounted(async () => {
           </div>
         </PhiSubMenu>
         <!-- 「按键替换」是四组映射：每种源键型各一个下拉框，选成它自己就等于不动。 -->
-        <PhiSubMenu id="sec3-chart-mod-replace" :label="t('chart-mod-replace')" :tip="t('chart-mod-replace-tip')" :badge="chartModIndex('replace')" v-model="chartModReplace">
+        <PhiSubMenu field="chartModReplace" :default-value="DEFAULT_RENDER_CONFIG.chartModReplace" id="sec3-chart-mod-replace" :label="t('chart-mod-replace')" :tip="t('chart-mod-replace-tip')" :badge="chartModIndex('replace')" v-model="chartModReplace">
           <div class="cfg-grid">
-            <CfgField :label="t('note-types').split(',')[0]" :tip="t('chart-mod-replace-row-tip')"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceTap"></v-autocomplete></CfgField>
-            <CfgField :label="t('note-types').split(',')[1]" :tip="t('chart-mod-replace-row-tip')"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceDrag"></v-autocomplete></CfgField>
-            <CfgField :label="t('note-types').split(',')[2]" :tip="t('chart-mod-replace-row-tip')"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceHold"></v-autocomplete></CfgField>
-            <CfgField :label="t('note-types').split(',')[3]" :tip="t('chart-mod-replace-row-tip')"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceFlick"></v-autocomplete></CfgField>
+            <CfgField :label="t('note-types').split(',')[0]" :tip="t('chart-mod-replace-row-tip')" field="chartModReplaceTap"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceTap"></v-autocomplete></CfgField>
+            <CfgField :label="t('note-types').split(',')[1]" :tip="t('chart-mod-replace-row-tip')" field="chartModReplaceDrag"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceDrag"></v-autocomplete></CfgField>
+            <CfgField :label="t('note-types').split(',')[2]" :tip="t('chart-mod-replace-row-tip')" field="chartModReplaceHold"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceHold"></v-autocomplete></CfgField>
+            <CfgField :label="t('note-types').split(',')[3]" :tip="t('chart-mod-replace-row-tip')" field="chartModReplaceFlick"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModReplaceFlick"></v-autocomplete></CfgField>
           </div>
         </PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-random" :label="t('chart-mod-random')" :tip="t('chart-mod-random-tip')" :badge="chartModIndex('random')" v-model="chartModRandom"></PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-random-speed" :label="t('chart-mod-random-speed')" :tip="t('chart-mod-random-speed-tip')" :badge="chartModIndex('random_speed')" v-model="chartModRandomSpeed">
+        <PhiSubMenu field="chartModRandom" :default-value="DEFAULT_RENDER_CONFIG.chartModRandom" id="sec3-chart-mod-random" :label="t('chart-mod-random')" :tip="t('chart-mod-random-tip')" :badge="chartModIndex('random')" v-model="chartModRandom"></PhiSubMenu>
+        <PhiSubMenu field="chartModRandomSpeed" :default-value="DEFAULT_RENDER_CONFIG.chartModRandomSpeed" id="sec3-chart-mod-random-speed" :label="t('chart-mod-random-speed')" :tip="t('chart-mod-random-speed-tip')" :badge="chartModIndex('random_speed')" v-model="chartModRandomSpeed">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-random-speed-min')" :tip="t('chart-mod-random-speed-min-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomSpeedMin" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
-            <CfgField :label="t('chart-mod-random-speed-max')" :tip="t('chart-mod-random-speed-max-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomSpeedMax" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-random-speed-min')" :tip="t('chart-mod-random-speed-min-tip')" field="chartModRandomSpeedMin"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomSpeedMin" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-random-speed-max')" :tip="t('chart-mod-random-speed-max-tip')" field="chartModRandomSpeedMax"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomSpeedMax" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-random-pos" :label="t('chart-mod-random-pos')" :tip="t('chart-mod-random-pos-tip')" :badge="chartModIndex('random_pos')" v-model="chartModRandomPos">
+        <PhiSubMenu field="chartModRandomPos" :default-value="DEFAULT_RENDER_CONFIG.chartModRandomPos" id="sec3-chart-mod-random-pos" :label="t('chart-mod-random-pos')" :tip="t('chart-mod-random-pos-tip')" :badge="chartModIndex('random_pos')" v-model="chartModRandomPos">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-random-pos-range')" :tip="t('chart-mod-random-pos-range-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomPosRange" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-random-pos-range')" :tip="t('chart-mod-random-pos-range-tip')" field="chartModRandomPosRange"><v-text-field density="compact" hide-details="auto" v-model="chartModRandomPosRange" type="number" :rules="[RULES.notEmpty, RULES.alpha01]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-spread-hold" :label="t('chart-mod-spread-hold')" :tip="t('chart-mod-spread-hold-tip')" :badge="chartModIndex('spread')" v-model="chartModSpreadHold">
+        <PhiSubMenu field="chartModSpreadHold" :default-value="DEFAULT_RENDER_CONFIG.chartModSpreadHold" id="sec3-chart-mod-spread-hold" :label="t('chart-mod-spread-hold')" :tip="t('chart-mod-spread-hold-tip')" :badge="chartModIndex('spread')" v-model="chartModSpreadHold">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-spread-hold-note-type')" :tip="t('chart-mod-spread-hold-note-type-tip')"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModSpreadHoldNoteType"></v-autocomplete></CfgField>
-            <CfgField :label="t('chart-mod-spread-hold-interval')" :tip="t('chart-mod-spread-hold-interval-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModSpreadHoldInterval" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-spread-hold-note-type')" :tip="t('chart-mod-spread-hold-note-type-tip')" field="chartModSpreadHoldNoteType"><v-autocomplete density="compact" hide-details="auto" :items="t('note-types').split(',')" :rules="[RULES.notEmpty]" v-model="chartModSpreadHoldNoteType"></v-autocomplete></CfgField>
+            <CfgField :label="t('chart-mod-spread-hold-interval')" :tip="t('chart-mod-spread-hold-interval-tip')" field="chartModSpreadHoldInterval"><v-text-field density="compact" hide-details="auto" v-model="chartModSpreadHoldInterval" type="number" :rules="[RULES.notEmpty, RULES.positive]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-extend-hold" :label="t('chart-mod-extend-hold')" :tip="t('chart-mod-extend-hold-tip')" :badge="chartModIndex('extend')" v-model="chartModExtendHold">
+        <PhiSubMenu field="chartModExtendHold" :default-value="DEFAULT_RENDER_CONFIG.chartModExtendHold" id="sec3-chart-mod-extend-hold" :label="t('chart-mod-extend-hold')" :tip="t('chart-mod-extend-hold-tip')" :badge="chartModIndex('extend')" v-model="chartModExtendHold">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-extend-hold-blank')" :tip="t('chart-mod-extend-hold-blank-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModExtendHoldBlank" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-extend-hold-blank')" :tip="t('chart-mod-extend-hold-blank-tip')" field="chartModExtendHoldBlank"><v-text-field density="compact" hide-details="auto" v-model="chartModExtendHoldBlank" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
-        <PhiSubMenu id="sec3-chart-mod-copy" :label="t('chart-mod-copy')" :tip="t('chart-mod-copy-tip')" :badge="chartModIndex('copy')" v-model="chartModCopy">
+        <PhiSubMenu field="chartModCopy" :default-value="DEFAULT_RENDER_CONFIG.chartModCopy" id="sec3-chart-mod-copy" :label="t('chart-mod-copy')" :tip="t('chart-mod-copy-tip')" :badge="chartModIndex('copy')" v-model="chartModCopy">
           <div class="cfg-grid">
-            <CfgField :label="t('chart-mod-copy-times')" :tip="t('chart-mod-copy-times-tip')"><v-text-field density="compact" hide-details="auto" v-model="chartModCopyTimes" type="number" :rules="[RULES.notEmpty, RULES.int, RULES.positive]"></v-text-field></CfgField>
-            <CfgField :label="t('chart-mod-copy-offset')" :tip="t('chart-mod-copy-offset-tip')"><v-text-field density="compact" hide-details="auto" :disabled="!chartModCopy" v-model="chartModCopyOffset" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-copy-times')" :tip="t('chart-mod-copy-times-tip')" field="chartModCopyTimes"><v-text-field density="compact" hide-details="auto" v-model="chartModCopyTimes" type="number" :rules="[RULES.notEmpty, RULES.int, RULES.positive]"></v-text-field></CfgField>
+            <CfgField :label="t('chart-mod-copy-offset')" :tip="t('chart-mod-copy-offset-tip')" field="chartModCopyOffset"><v-text-field density="compact" hide-details="auto" :disabled="!chartModCopy" v-model="chartModCopyOffset" type="number" :rules="[RULES.notEmpty, RULES.positiveOrZero]"></v-text-field></CfgField>
           </div>
         </PhiSubMenu>
         </div>

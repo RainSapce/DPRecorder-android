@@ -749,6 +749,9 @@ async fn parse_notes(
             hidden: false,
             pure_config_noise: false,
             water: Default::default(),
+            lava: Default::default(),
+            rotary_arc: None,
+            hold_path: None,
         })
     }
     Ok(notes)
@@ -898,7 +901,7 @@ async fn parse_judge_line(
     if let Some(extended) = &rpe.extended {
         if let Some(text_events) = &extended.text_events {
             for event in text_events {
-                if let Some(font_path) = &event.font {
+                if let Some(font_path) = event.font.as_ref().filter(|path| !path.trim().is_empty() && !path.starts_with("cmdysj")) {
                     if !font_cache.contains_key(font_path) {
                         let font_data = fs.load_file(font_path).await.with_context(|| format!("failed to load font: {font_path}"))?;
                         let font_arc = FontArc::try_from_vec(font_data).map_err(|err| anyhow::anyhow!("failed to parse font: {err}"))?;
@@ -1091,6 +1094,7 @@ async fn parse_judge_line(
         anchor: rpe.anchor.unwrap_or([0.5, 0.5]),
         z_index: rpe.z_order,
         show_below: rpe.is_cover != 1,
+        length: None,
         attach_ui: rpe.attach_ui,
 
         cache,
@@ -1238,6 +1242,25 @@ pub async fn parse_rpe(source: &str, fs: &mut dyn FileSystem, extra: ChartExtra)
         }
     }
     chart.next_noise_layers = noise_layers.into_layers();
+    if !chart.next_block_areas.is_empty() {
+        for layer in &chart.next_noise_layers {
+            let skin = match crate::core::block_area::skin::Skin::load(layer, fs).await {
+                Ok(Some(skin)) => {
+                    tracing::info!(layer = %layer.id, skin = ?layer.skin, "Loaded RPEN noise skin");
+                    Some(skin)
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::warn!(layer = %layer.id, %error, "RPEN noise skin could not load; using the native material");
+                    None
+                }
+            };
+            chart.noise_skins.push(skin.map(|mut skin| {
+                skin.time_offset = chart.offset;
+                skin
+            }));
+        }
+    }
     // v230 的层模型与 `noiseAreaOptions.ignoreTripleInversion` 都改成「恰好一次反转才算减掉覆盖」，
     // 三次反转不再翻回去（参考实现的 `rpen::features`）。旧谱面保持奇偶规则。
     chart.next_single_inversion = ignore_triple_inversion

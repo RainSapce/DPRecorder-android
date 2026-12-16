@@ -20,7 +20,7 @@ mod respack;
 pub use respack::{ResPackItem, ResPackPage};
 
 mod settings;
-pub use settings::SettingsPage;
+pub use settings::{SettingListType, SettingsPage};
 use tokio::sync::Notify;
 
 use crate::{
@@ -31,8 +31,7 @@ use crate::{
     scene::{fs_from_path, ChartOrder},
 };
 use anyhow::Result;
-use image::DynamicImage;
-use macroquad::prelude::*;
+use chrono::{DateTime, Utc};
 use dps::{
     core::Resource,
     ext::{semi_black, semi_white, SafeTexture, ScaleType, BLACK_TEXTURE},
@@ -42,13 +41,21 @@ use dps::{
     time::TimeManager,
     ui::{theme, FontArc, IntoShading, Shading, TextPainter, Ui},
 };
+use image::DynamicImage;
+use macroquad::prelude::*;
 use std::{
-    any::Any, borrow::Cow, ops::DerefMut, path::PathBuf, sync::{Arc, Mutex}
+    any::Any,
+    borrow::Cow,
+    ops::DerefMut,
+    path::PathBuf,
+    sync::{Arc, Mutex},
 };
 use tracing::warn;
 
 pub fn thumbnail_path(path: &str) -> Result<PathBuf> {
-    Ok(format!("{}/{}", dir::cache_image_local()?, path.replace('/', "_")).into())
+    // 同一文件夹里的各档难度共用一张封面，缓存名去掉 `#<难度>` 后缀，免得各存一份
+    let folder = dps::fs::split_local_path(path).0;
+    Ok(format!("{}/{}", dir::cache_image_local()?, folder.replace('/', "_")).into())
 }
 
 pub fn illustration_task(notify: Arc<Notify>, path: String, full: bool) -> Task<Result<(DynamicImage, Option<DynamicImage>)>> {
@@ -86,6 +93,16 @@ pub fn local_illustration(path: String, def: SafeTexture, full: bool) -> Illustr
     }
 }
 
+/// 谱面加入本地库的时间，给列表排序用：优先用 `LocalChart::added`（导入 / 下载时记下的），
+/// 老数据没有这一项，退回谱面文件的时间 —— 复制进 `charts/` 时目录的创建时间就是它，
+/// 拿不到再退到修改时间。都没有就排在最前（正序）/ 最后（倒序）。
+fn local_chart_added(local_path: &str) -> Option<DateTime<Utc>> {
+    let path = dir::chart_path(local_path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    let time = meta.created().or_else(|_| meta.modified()).ok()?;
+    Some(time.into())
+}
+
 pub fn load_local(order: &(ChartOrder, bool)) -> Vec<ChartItem> {
     let tex = BLACK_TEXTURE.clone();
     let mut res: Vec<_> = get_data()
@@ -94,6 +111,7 @@ pub fn load_local(order: &(ChartOrder, bool)) -> Vec<ChartItem> {
         .map(|it| ChartItem {
             info: it.info.clone(),
             local_path: Some(it.local_path.clone()),
+            added: it.added.or_else(|| local_chart_added(&it.local_path)),
             illu: {
                 let notify = Arc::new(Notify::new());
                 Illustration {
@@ -207,6 +225,8 @@ pub struct ChartItem {
     pub info: BriefChartInfo,
     pub local_path: Option<String>,
     pub illu: Illustration,
+    /// 加入本地库的时间，本地列表按它排序；在线谱面没有这个值。
+    pub added: Option<DateTime<Utc>>,
 }
 
 // srange name, isn't it?
@@ -285,6 +305,7 @@ impl Fader {
         }
     }
 
+    #[allow(dead_code)]
     pub fn roll_back(&mut self) {
         self.index = self.index.saturating_sub(1);
     }
@@ -346,6 +367,8 @@ impl SFader {
         }
     }
 
+    /// 场景切换转场是否在进行。目前没有地方需要问它，先留着。
+    #[allow(dead_code)]
     pub fn transiting(&self) -> bool {
         !self.time.is_nan()
     }
@@ -392,6 +415,8 @@ pub struct SharedState {
     pub painter: TextPainter,
     pub charts_local: Vec<ChartItem>,
 
+    /// 首页图标集；导航栏改成文字后暂时没有页面取用。
+    #[allow(dead_code)]
     pub icons: [SafeTexture; 8],
 
     pub gyro_offset: Vec2,
@@ -449,6 +474,11 @@ pub trait Page {
     /// 页面顶部那行大标题；`None` 时页面铺满整屏。
     fn title(&self) -> Option<Cow<'static, str>> {
         None
+    }
+
+    /// 叠在上一层页面上显示（下层页面照常渲染，例如校准页保留左侧切换栏）。
+    fn is_overlay(&self) -> bool {
+        false
     }
 
     /// 这个页面文字的缩放：菜单页整体调小一点，游玩界面保持原尺寸。

@@ -6,6 +6,9 @@ author = 作者
 composer = 曲师
 illustrator = 画师
 diff = 难度
+diff-value = 难度值
+diff-tag = 难度标识
+diff-text = 难度文本
 preview-time = 预览时间
 preview-hint = 格式为“开始-结束”；可以有空格
 invalid-time = 无效的时间
@@ -35,3 +38,4 @@ line-length = 判定线长度
 hold-particle-interval-ratio = Hold 打击特效间隔倍率
 
 illegal-input = 非法输入
+berry-hold = Berry 长按（不画头、按压不放打击音、头尾各计一个）

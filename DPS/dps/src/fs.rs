@@ -1,4 +1,7 @@
-use crate::{info::ChartInfo};
+use crate::{
+    config::Config,
+    info::{compose_difficulty, parse_difficulty, ChartFormat, ChartInfo},
+};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use chardetng::EncodingDetector;
@@ -45,10 +48,51 @@ pub fn update_zip<R: Read + Seek>(zip: &mut ZipArchive<R>, patches: HashMap<Stri
     Ok(buffer)
 }
 
+/// 谱面文件的大小上限：2 GiB。
+///
+/// 谱面是整份读进内存再解析的（原文 + 解析出来的音符），手机上碰上 GB 级的「物量爆炸」谱，
+/// 读入那一刻就会被系统直接杀掉，连错误都来不及报。超过这个上限就当放不下的谱面报错，
+/// 而不是把进程撑爆。
+pub const MAX_CHART_FILE_SIZE: u64 = 2 * 1024 * 1024 * 1024;
+
+/// 扫描谱面列表时愿意读进来找 `META` 的谱面文件上限：64 MiB。
+///
+/// 列表里只为了拿曲名、曲师、难度、曲绘与音乐名，没必要为一张几百 MB 的谱面整份读进内存
+/// ——那正是 `#13` 里崩溃后连谱面库都打不开的原因。超过这个大小就跳过读取（用文件夹名当曲名），
+/// 谱面文件本身的上限仍按 [`MAX_CHART_FILE_SIZE`] 判，打开时不受影响。
+pub const MAX_CHART_META_READ: u64 = 64 * 1024 * 1024;
+
+/// 一张谱面能有多少个按键：2147483647（`i32::MAX`）。
+///
+/// 相当于不设实际限制：物量爆炸的谱面能不能打开，取决于内存与读取、判定、渲染本身扛不扛得住，
+/// 不再由加载这一步按数量提前拒绝。这个数值留着，只是给读取路径一个明确的兜底上限。
+pub const MAX_CHART_NOTES: usize = 2_147_483_647;
+
+/// 字节数写成 `12.3 MiB` 这种形式，给报错与日志用。
+pub fn human_size(size: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = size as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{size} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 #[async_trait]
 pub trait FileSystem: Send {
     async fn load_file(&mut self, path: &str) -> Result<Vec<u8>>;
     async fn exists(&mut self, path: &str) -> Result<bool>;
+    /// 文件大小（字节），不读内容。默认实现只能把整个文件读一遍再量长度，也就是「检查够不够大」
+    /// 本身就会把内存吃掉；能直接问到底层的文件系统（磁盘、压缩包）必须覆盖这个方法。
+    async fn file_size(&mut self, path: &str) -> Result<u64> {
+        Ok(self.load_file(path).await?.len() as u64)
+    }
     fn list_root(&self) -> Result<Vec<String>>;
     fn clone_box(&self) -> Box<dyn FileSystem>;
     fn as_any(&mut self) -> &mut dyn Any;
@@ -382,6 +426,10 @@ impl FileSystem for ExternalFileSystem {
         self.0.exists(path)
     }
 
+    async fn file_size(&mut self, path: &str) -> Result<u64> {
+        self.0.file_size(path)
+    }
+
     fn list_root(&self) -> Result<Vec<String>> {
         Ok(self.0.read_dir(".")?.filter_map(|res| res.ok()?.file_name().into_string().ok()).collect())
     }
@@ -518,6 +566,18 @@ impl FileSystem for ZipFileSystem {
         Ok(self.0.lock().unwrap().by_name(&concat_string!(self.1, path)).is_ok())
     }
 
+    async fn file_size(&mut self, path: &str) -> Result<u64> {
+        let arc = Arc::clone(&self.0);
+        let path = concat_string!(self.1, path);
+        spawn_task(move || {
+            let mut zip = arc.lock().unwrap();
+            // 中央目录里就记着解压后的大小，不用真的解一遍。
+            let entry = zip.by_name(&path).with_context(|| format!("Failed to find {path} in archive"))?;
+            Ok(entry.size())
+        })
+        .await
+    }
+
     fn list_root(&self) -> Result<Vec<String>> {
         Ok(self
             .0
@@ -585,7 +645,7 @@ impl FileSystem for SingleFileSystem {
     }
 }
 
-pub struct PatchedFileSystem(pub Box<dyn FileSystem>, pub HashMap<String, Vec<u8>>);
+pub struct PatchedFileSystem(pub Box<dyn FileSystem + Send + Sync>, pub HashMap<String, Vec<u8>>);
 
 #[async_trait]
 impl FileSystem for PatchedFileSystem {
@@ -629,17 +689,46 @@ pub async fn spawn_task<R: Send + 'static>(f: impl FnOnce() -> Result<R> + Send 
 }
 
 fn infer_diff(info: &mut ChartInfo, level: &str) {
-    if let Ok(val) = level
-        .chars()
-        .rev()
-        .take_while(|it| it.is_ascii_digit())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect::<String>()
-        .parse::<u32>()
-    {
-        info.lvl = val as f32;
+    let (tag, lvl) = parse_difficulty(level);
+    if let Some(lvl) = lvl {
+        info.lvl = lvl;
+    }
+    if let Some(tag) = tag {
+        info.diff = tag;
+    }
+}
+
+/// 难度只写了一整串文本（`AT Lv.15.0`）时补出难度标识与定数，反之补出整串文本。
+///
+/// `info.txt` / `info.csv` 与旧 `info.yml` 常见这种写法：只有 `Level: AT Lv.15.0`，
+/// 拆分不开的话难度标识会停在默认的 `UK`、定数是 0，编辑页读出来就是错的。
+fn normalize_difficulty(info: &mut ChartInfo) {
+    // `#[serde(default)]` 是容器级默认，缺字段时会填上 `ChartInfo::default()` 的占位文本
+    // `UK  Lv.1`。把它当「没填」，否则后面的 `split_difficulty` 会从占位文本反推出
+    // `UK` / `Lv.1`，把 `diff` / `lvl` 里读到的真难度覆盖掉。
+    if is_placeholder_level(&info.difficulty) {
+        info.difficulty.clear();
+    }
+    if is_placeholder_level(&info.level) {
+        info.level.clear();
+    }
+    let (tag, lvl) = parse_difficulty(&info.difficulty);
+    if let Some(tag) = tag {
+        // 默认值 `UK` 等同没填
+        if info.diff.trim().is_empty() || info.diff == "UK" {
+            info.diff = tag;
+        }
+    }
+    if let Some(lvl) = lvl {
+        if info.lvl <= 0. {
+            info.lvl = lvl;
+        }
+    }
+    if info.difficulty.trim().is_empty() {
+        info.difficulty = compose_difficulty(&info.diff, info.lvl);
+    }
+    if info.level.trim().is_empty() {
+        info.level = info.difficulty.clone();
     }
 }
 
@@ -680,7 +769,9 @@ fn info_from_kv<'a>(it: impl Iterator<Item = (&'a str, String)>, csv: bool) -> R
             "Chart" => &mut info.chart,
             "Image" | "Picture" => &mut info.illustration,
             "Level" => &mut info.difficulty,
-            "Illustrator" => &mut info.illustrator,
+            // RPE / RPEN 导出的 info.txt 把画师写成 `Illustration`，PEZ 原生才是 `Illustrator`；
+            // 只认后者会让画师停在默认的 `UK`。
+            "Illustrator" | "Illustration" => &mut info.illustrator,
             "Artist" | "Composer" | "Musician" => &mut info.composer,
             "Charter" | "Designer" => &mut info.charter,
             //_ => bail!("Unknown key: {key}"),
@@ -690,24 +781,24 @@ fn info_from_kv<'a>(it: impl Iterator<Item = (&'a str, String)>, csv: bool) -> R
             _ => &mut deprecate,
         } = value;
     }
+    normalize_difficulty(&mut info);
     Ok(info)
 }
 
 fn info_from_txt(text: &str) -> Result<ChartInfo> {
-    // 跳过空行
-    let mut it = text.lines().filter(|it| {!it.is_empty()}).peekable();
-    let first = it.next();
-    if first != Some("#") && first != Some("\u{feff}#") {
-        bail!("expected the first line to be #");
-    }
-    let kvs = it
-        .map(|line| -> Result<(&str, String)> {
-            let Some((key, value)) = line.split_once(": ") else {
-            bail!("expected \"Key: Value\"");
-        };
-            Ok((key, value.to_string()))
+    // 不同工具导出的 `info.txt` 差别很大：有的首行是 `#`，有的没有；
+    // 分隔符有 `Key: Value` 也有 `Key:Value`。这里只认「有冒号」的行，
+    // 认不出的行跳过，别因为一行格式不对就整份作废。
+    let text = text.trim_start_matches('\u{feff}');
+    let kvs = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != "#")
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            Some((key.trim(), value.trim().to_string()))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     info_from_kv(kvs.into_iter(), false)
 }
 
@@ -725,10 +816,89 @@ fn info_from_csv(text: &str) -> Result<ChartInfo> {
     )
 }
 
-pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<()> {
-    async fn get(fs: &mut dyn FileSystem, path: &mut String) -> Result<Option<String>> {
-        Ok(if fs.exists(path).await? { Some(std::mem::take(path)) } else { None })
+/// 文件存在就把它从 `path` 里取出来（顺手清空 `path`），不存在返回 `None`。
+async fn get(fs: &mut dyn FileSystem, path: &mut String) -> Result<Option<String>> {
+    Ok(if fs.exists(path).await? { Some(std::mem::take(path)) } else { None })
+}
+
+/// 从谱面文件本身补齐信息：格式、曲名、难度、作者，以及 META 里点名的曲绘与音乐。
+///
+/// 超过 [`MAX_CHART_META_READ`] 的谱面文件不读内容：几百 MB 的「物量爆炸」谱整份读进来会在解析前
+/// 就把手机撑爆，连谱面库都打不开。这里只留一条警告，谱面照样出现在列表里（曲名先用文件夹名），
+/// 打开时再读全文。
+async fn fill_from_chart(
+    fs: &mut dyn FileSystem,
+    info: &mut ChartInfo,
+    chart: &str,
+    music: &mut Option<String>,
+    illustration: &mut Option<String>,
+) -> Result<()> {
+    info.chart = chart.to_owned();
+    let size = fs.file_size(&info.chart).await?;
+    if size > MAX_CHART_META_READ {
+        warn!("chart file {} is {}, skipping chart metadata", info.chart, human_size(size));
+        return Ok(());
     }
+    let bytes = fs.load_file(&info.chart).await?;
+    // 格式在这里一次定死：`GameScene` 优先信 `info.format`，界面也靠它决定显示哪套谱面配置。
+    // 判定只看谱面文件的内容，不看扩展名与所在目录。
+    info.format = Some(detect_chart_format(&bytes));
+    if let Ok(s) = std::str::from_utf8(&bytes) {
+        #[derive(Deserialize)]
+        struct RPEMeta {
+            name: String,
+            difficulty: String,
+            background: String,
+            charter: String,
+            composer: Option<String>,
+            illustration: Option<String>,
+            song: String,
+        }
+        // 只把 `META` 解出来，其余字段由 serde 边扫边丢（`IgnoredAny` 不分配）。
+        // 用 `Value` 建整份语法树的话，一张几十 MB 的「物量爆炸」谱在扫描列表时就要多占
+        // 几倍内存 —— 手机上就是被系统直接杀掉。
+        #[derive(Deserialize)]
+        struct RPEMetaFile {
+            #[serde(rename = "META", default)]
+            meta: Option<RPEMeta>,
+        }
+        if let Some(mut meta) = serde_json::from_str::<RPEMetaFile>(s).ok().and_then(|it| it.meta) {
+            // 信息文件里已经写好的字段优先，只补空着的。
+            if info.name.trim().is_empty() {
+                info.name = meta.name;
+            }
+            // 难度文本还是模板占位值（没填过）时，用谱面自带的 META 换掉；
+            // 只判空会把默认的 `UK  Lv.1` 当成已填写，游玩时难度就一直显示占位值。
+            if info.difficulty.trim().is_empty() || is_placeholder_level(&info.difficulty) {
+                infer_diff(info, &meta.difficulty);
+                info.difficulty = meta.difficulty;
+                normalize_difficulty(info);
+            }
+            if info.charter.trim().is_empty() {
+                info.charter = meta.charter;
+            }
+            if let Some(val) = meta.composer {
+                if info.composer.trim().is_empty() {
+                    info.composer = val;
+                }
+            }
+            if let Some(val) = meta.illustration {
+                if info.illustrator.trim().is_empty() {
+                    info.illustrator = val;
+                }
+            }
+            if illustration.is_none() {
+                *illustration = get(fs, &mut meta.background).await?;
+            }
+            if music.is_none() {
+                *music = get(fs, &mut meta.song).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<()> {
     let mut chart = get(fs, &mut info.chart).await?;
     let mut music = get(fs, &mut info.music).await?;
     let mut illustration = get(fs, &mut info.illustration).await?;
@@ -745,7 +915,7 @@ pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<(
     for file in fs.list_root().context("cannot list files")? {
         if let Some((_, ext)) = file.rsplit_once('.') {
             match ext.to_ascii_lowercase().as_str() {
-                "json" | "pec" => {
+                "json" | "pec" | "pgr" => {
                     put("charts", &mut chart, file);
                 }
                 _ => {}
@@ -753,41 +923,10 @@ pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<(
         }
     }
     if let Some(chart) = &chart {
-        info.chart = chart.to_owned();
-        if let Ok(s) = String::from_utf8(fs.load_file(&info.chart).await?) {
-            if let Ok(mut value) = serde_json::from_str::<Value>(&s) {
-                #[derive(Deserialize)]
-                struct RPEMeta {
-                    name: String,
-                    difficulty: String,
-                    background: String,
-                    charter: String,
-                    composer: Option<String>,
-                    illustration: Option<String>,
-                    song: String,
-                }
-                if let Ok(mut meta) = serde_json::from_value::<RPEMeta>(value["META"].take()) {
-                    info.name = meta.name;
-                    infer_diff(info, &meta.difficulty);
-                    info.difficulty = meta.difficulty;
-                    info.charter = meta.charter;
-                    if let Some(val) = meta.composer {
-                        info.composer = val;
-                    }
-                    if let Some(val) = meta.illustration {
-                        info.illustrator = val;
-                    }
-                    if illustration.is_none() {
-                        illustration = get(fs, &mut meta.background).await?;
-                    }
-                    if music.is_none() {
-                        music = get(fs, &mut meta.song).await?;
-                    }
-                }
-            }
-        }
+        fill_from_chart(fs, info, chart, &mut music, &mut illustration).await?;
     } else {
-        bail!("cannot find chart");
+        // 没有可识别的谱面文件时只补音乐/曲绘，别报错。
+        warn!("cannot find chart, skipping chart metadata");
     }
     for file in fs.list_root().context("cannot list files")? {
         if let Some((_, ext)) = file.rsplit_once('.') {
@@ -811,6 +950,28 @@ pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<(
     Ok(())
 }
 
+/// 按谱面文件的内容判格式，规则与 `GameScene::load_chart_impl` 的兜底推断一致：
+/// JSON 里带 `"META"` 的是 RPE；带 `"linePoints"`（Rizline 的线）或 `"bPM"`（Rizline 的 BPM）
+/// 的是 Rizline；其余 JSON 归 Phigros；非 JSON 的文本按 PEC，连文本都解不出来按 PBC。
+///
+/// 只看内容：`chart.json` 这种名字四种格式都可能用，扩展名与目录名都不可靠。
+fn detect_chart_format(bytes: &[u8]) -> ChartFormat {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return ChartFormat::Pbc;
+    };
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    if !(head.starts_with('{') || head.starts_with('[')) {
+        return ChartFormat::Pec;
+    }
+    if text.contains("\"META\"") {
+        ChartFormat::Rpe
+    } else if text.contains("\"linePoints\"") || text.contains("\"bPM\"") {
+        ChartFormat::Rizline
+    } else {
+        ChartFormat::Pgr
+    }
+}
+
 fn bytes_to_text_auto(data: &[u8]) -> String {
     let mut det = EncodingDetector::new();
     det.feed(data, true);
@@ -827,6 +988,19 @@ fn yaml_scalar_text(value: &serde_yaml::Value) -> Option<String> {
         serde_yaml::Value::Bool(it) => Some(it.to_string()),
         _ => None,
     }
+}
+
+/// 模板里「还没填难度」的占位文本：`UK  Lv.1`（空格数、大小写不定），空串同样算没填。
+///
+/// `ChartInfo::default()` 的 `level` / `difficulty` 就是这个值；旧谱面的 `info.yml`
+/// 也常把 `level` 留成它，所以不能把它当成真难度文本。
+fn is_placeholder_level(text: &str) -> bool {
+    let compact = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    compact.is_empty() || compact == "uklv.1"
 }
 
 /// 读 `:info` / `info.yml`。
@@ -852,35 +1026,206 @@ fn info_from_yaml(bytes: &[u8]) -> Result<ChartInfo> {
                 serde_yaml::Value::String(rating),
             );
         }
-        if let Some(level) = level.filter(|it| !it.trim().is_empty()) {
+        if let Some(level) = level.filter(|it| !is_placeholder_level(it)) {
             map.insert(
                 serde_yaml::Value::String("difficulty".to_string()),
                 serde_yaml::Value::String(level),
             );
         }
     }
-    Ok(serde_yaml::from_value(value)?)
+    let mut info: ChartInfo = serde_yaml::from_value(value)?;
+    normalize_difficulty(&mut info);
+    Ok(info)
+}
+
+/// Rizline 第三方谱面包根上的 `info`（没有后缀的 JSON）。
+///
+/// 字段是 `{"name","composer","illustrator","charter","diff"}`，与 Phigros 系不同：`diff` 是
+/// **定数**（`15.2`）而不是难度标签，难度文本整个没有。读进来时把定数搬到 `lvl`、难度标识缺省成
+/// `RZ`，界面才会显示成 `RZ Lv.15.2` 而不是把 `15.2` 当成难度名。
+fn info_from_json_info(bytes: &[u8]) -> Result<ChartInfo> {
+    let mut value: Value = serde_json::from_slice(bytes)?;
+    if let Value::Object(map) = &mut value {
+        let rating = map.get("diff").and_then(|it| match it {
+            Value::Number(it) => it.as_f64(),
+            Value::String(it) => it.trim().parse().ok(),
+            _ => None,
+        });
+        if let Some(rating) = rating {
+            map.remove("diff");
+            map.insert("lvl".to_owned(), Value::from(rating));
+        }
+        if !map.contains_key("diff") {
+            map.insert("diff".to_owned(), Value::from("RZ"));
+        }
+    }
+    let mut info: ChartInfo = serde_json::from_value(value)?;
+    normalize_difficulty(&mut info);
+    Ok(info)
 }
 
 pub async fn load_info(fs: &mut dyn FileSystem) -> Result<ChartInfo> {
-    let mut info = if let Ok(bytes) = fs.load_file(":info").await {
-        info_from_yaml(&bytes)?
+    // 某个信息文件解析失败只记一条警告，继续试下一个来源：
+    // 一张谱面的信息文件写坏了，不该让整张谱面都进不去。
+    fn soft<T>(res: Result<T>, what: &str) -> Option<T> {
+        match res {
+            Ok(it) => Some(it),
+            Err(err) => {
+                warn!("failed to parse {what}: {err}");
+                None
+            }
+        }
+    }
+    let info = if let Ok(bytes) = fs.load_file(":info").await {
+        // `:info` 也要认 Rizline 的 JSON：包根上没有后缀的 `info` 很可能就落在这个候选上，
+        // 只按 YAML 解会失败、而且把后面 `info` 那条 JSON 分支一起跳过。
+        if bytes.iter().find(|it| !it.is_ascii_whitespace()) == Some(&b'{') {
+            soft(info_from_json_info(&bytes), ":info")
+        } else {
+            soft(info_from_yaml(&bytes), ":info")
+        }
     } else if let Ok(bytes) = fs.load_file("info.yml").await {
-        info_from_yaml(&bytes)?
+        soft(info_from_yaml(&bytes), "info.yml")
     } else if let Ok(bytes) = fs.load_file("info.txt").await {
-        info_from_txt(&bytes_to_text_auto(&bytes))?
+        soft(info_from_txt(&bytes_to_text_auto(&bytes)), "info.txt")
     } else if let Ok(bytes) = fs.load_file("info.csv").await {
-        info_from_csv(&bytes_to_text_auto(&bytes))?
+        soft(info_from_csv(&bytes_to_text_auto(&bytes)), "info.csv")
+    } else if let Ok(bytes) = fs.load_file("info").await {
+        // Rizline 谱面包的约定：根上一个没有后缀的 `info`，是 JSON。
+        soft(info_from_json_info(&bytes), "info")
     } else {
         warn!("none of info.yml, info.txt and info.csv is found, inferring");
-        let mut info = ChartInfo::default();
-        fix_info(fs, &mut info).await?;
-        info
+        None
     };
-    
+    let mut info = info.unwrap_or_default();
+    // 信息文件缺字段（或干脆没有）时，再从谱面文件本身补一遍。
+    fix_info(fs, &mut info).await?;
     split_difficulty(&mut info);
-
     Ok(info)
+}
+
+/// 本地谱面路径里的难度分隔符：`custom/<uuid>#HD` 表示同一文件夹里的 HD 难度。
+///
+/// 集合式谱面（一首歌的 EZ / HD / IN 放在同一个文件夹里、共用曲绘与音乐）在本地也只解成一个
+/// 文件夹，靠路径后缀区分难度，每档难度才能各自成为一条记录、各自带自己的信息与成绩。
+pub const DIFFICULTY_SEPARATOR: char = '#';
+
+/// 拆本地谱面路径：`custom/<uuid>#HD` → (`custom/<uuid>`, Some("HD"))；没有后缀时第二项是 None。
+pub fn split_local_path(path: &str) -> (&str, Option<&str>) {
+    match path.split_once(DIFFICULTY_SEPARATOR) {
+        Some((folder, diff)) if !diff.is_empty() => (folder, Some(diff)),
+        _ => (path, None),
+    }
+}
+
+/// 一条难度在谱面文件夹里存信息用的文件名：主难度是 `info.yml`，其余是 `info_<难度>.yml`。
+pub fn difficulty_info_name(diff: Option<&str>) -> String {
+    match diff {
+        Some(diff) => format!("info_{diff}.yml"),
+        None => "info.yml".to_string(),
+    }
+}
+
+/// 集合式谱面文件夹里的难度标识：`info_EZ.txt` / `info_HD.yml` → `EZ` / `HD`。
+///
+/// 按名字排序后去重，同一档难度同时有 `.txt` 与 `.yml` 也只算一条。
+pub fn collection_difficulties(names: &[String]) -> Vec<String> {
+    let mut res = names
+        .iter()
+        .filter_map(|name| {
+            let rest = name.strip_prefix("info_")?;
+            let (tag, ext) = rest.rsplit_once('.')?;
+            let ext = ext.to_ascii_lowercase();
+            ["yml", "yaml", "txt", "csv"].contains(&ext.as_str()).then(|| tag.to_string())
+        })
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>();
+    res.sort();
+    res.dedup();
+    res
+}
+
+/// 按文件名里的扩展名选解析器：`.txt` / `.csv` 走各自的键值格式，其余按 YAML 读。
+///
+/// 删除一条集合式谱面的难度时要先读出信息文件里的谱面文件名，所以这个函数对外可见。
+pub fn parse_info_file(name: &str, bytes: &[u8]) -> Result<ChartInfo> {
+    let ext = name.rsplit_once('.').map(|(_, it)| it.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "txt" => info_from_txt(&bytes_to_text_auto(bytes)),
+        "csv" => info_from_csv(&bytes_to_text_auto(bytes)),
+        _ => info_from_yaml(bytes),
+    }
+}
+
+/// 读集合式谱面里某一档难度的信息文件（`info.yml` / `info_HD.yml` / `info_EZ.txt` …）。
+///
+/// 与 `load_info` 的区别是**点名读一份**：一个文件夹里有多份信息时不能靠「挨个试」，否则
+/// 每档难度都会读到第一份。
+pub async fn load_info_file(fs: &mut dyn FileSystem, name: &str) -> Result<ChartInfo> {
+    let bytes = fs.load_file(name).await?;
+    let mut info = parse_info_file(name, &bytes)?;
+    fix_info(fs, &mut info).await?;
+    split_difficulty(&mut info);
+    Ok(info)
+}
+
+/// 谱面包根上的 `config.toml`：DPE「生成谱面」把谱面修改写在这里，读谱时盖到工作配置上，
+/// 改过的谱面才会按改后的样子游玩。没有这份文件是常态。
+const CHART_CONFIG_FILE: &str = "config.toml";
+
+/// 只认谱面修改那一类键（`pureConfig*` / `fixedLane*` / `rotaryChart*` / `sweepChart*` /
+/// `chartMod*`）：画面构成、出片尺寸之类是出片配置，游玩时用玩家自己的设置。
+fn is_chart_config_key(key: &str) -> bool {
+    ["pureConfig", "fixedLane", "rotaryChart", "sweepChart", "chartMod"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+/// 把谱面包里的谱面修改盖到 `config` 上，返回是否真的盖了东西。
+///
+/// 没有 `config.toml`、里面没有谱面修改类键、或解析失败都返回 `false` 并把 `config`
+/// 原样留着 —— 一个改坏的包不该让整张谱面进不去。
+///
+/// 为什么转成 JSON 再合并：`Config` 里有 `Option` 字段，TOML 没有 `null`，序列化不回去；
+/// JSON 的 `null` 正好对得上，键名与 `Config` 的 `camelCase` 一致，类型由 `serde` 校验。
+pub async fn apply_chart_config(fs: &mut dyn FileSystem, config: &mut Config) -> bool {
+    let Ok(bytes) = fs.load_file(CHART_CONFIG_FILE).await else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        warn!("{CHART_CONFIG_FILE} 不是 UTF-8，谱面修改已忽略");
+        return false;
+    };
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        warn!("{CHART_CONFIG_FILE} 不是合法 TOML，谱面修改已忽略");
+        return false;
+    };
+    let patch = table
+        .into_iter()
+        .filter(|(key, _)| is_chart_config_key(key))
+        .collect::<toml::Table>();
+    if patch.is_empty() {
+        return false;
+    }
+    let Ok(Value::Object(patch)) = serde_json::to_value(patch) else {
+        warn!("{CHART_CONFIG_FILE} 转不成 JSON，谱面修改已忽略");
+        return false;
+    };
+    let Ok(Value::Object(mut merged)) = serde_json::to_value(&*config) else {
+        warn!("工作配置转不成 JSON，谱面修改已忽略");
+        return false;
+    };
+    merged.extend(patch);
+    match serde_json::from_value::<Config>(Value::Object(merged)) {
+        Ok(applied) => {
+            *config = applied;
+            true
+        }
+        Err(err) => {
+            warn!("{CHART_CONFIG_FILE} 里有类型不对的键，谱面修改已忽略：{err}");
+            false
+        }
+    }
 }
 
 /// 把整串难度文本拆成档位与定数：`AT Lv.18.0` → `diff = AT`、`lvl = 18.0`。
@@ -930,7 +1275,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// 扩展名是 `.pez` / `.zip` 的必须按包解析，读不开就报错，不退回单文件。
-fn is_archive_name(path: &Path) -> bool {
+pub fn is_archive_name(path: &Path) -> bool {
     path.extension()
         .map(|it| it.to_string_lossy().to_ascii_lowercase())
         .is_some_and(|it| it == "pez" || it == "zip")
@@ -974,6 +1319,16 @@ mod tests {
         split_difficulty(&mut info);
         assert_eq!(info.diff, "SP");
         assert_eq!(info.lvl, ChartInfo::default().lvl);
+    }
+
+    /// RPE 导出的 `info.txt` 用 `Illustration` 记画师，PEZ 原生用 `Illustrator`，两个键都要认。
+    #[test]
+    fn info_txt_accepts_rpe_illustration_key() {
+        let info = info_from_txt("#\nName: Test\nIllustration: 群青kurara feat. Jimwaz\n").unwrap();
+        assert_eq!(info.illustrator, "群青kurara feat. Jimwaz");
+
+        let info = info_from_txt("#\nName: Test\nIllustrator: 名無し\n").unwrap();
+        assert_eq!(info.illustrator, "名無し");
     }
 
     /// `difficulty` 写成字符串时同样当定数；没有 `level` 就保留原串。

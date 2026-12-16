@@ -435,6 +435,9 @@ impl BinaryData for Note {
             hidden: false,
             pure_config_noise: false,
             water: Default::default(),
+            lava: Default::default(),
+            rotary_arc: None,
+            hold_path: None,
         })
     }
 
@@ -504,6 +507,8 @@ impl BinaryData for JudgeLine {
             rotate_with_parent,
             anchor,
             show_below,
+            // PBC 里没有判定线长度字段：读回来的谱面一律按全局长度画
+            length: None,
 
             attach_ui,
             ctrl_obj,

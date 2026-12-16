@@ -8,6 +8,7 @@ mod client;
 mod data;
 mod icons;
 mod images;
+mod import;
 mod login;
 mod mp;
 mod page;
@@ -93,6 +94,17 @@ pub fn save_data() -> Result<()> {
     Ok(())
 }
 
+/// 安卓上没有终端可看：把启动 / 崩溃信息追加到 `<数据目录>/dps-log.txt`，用 adb 取。
+#[cfg(target_os = "android")]
+pub fn android_log(msg: &str) {
+    use std::io::Write;
+    // 数据目录要等 Java 那边 setDataPath 之后才有；没有就退回进程工作目录。
+    let base = DATA_PATH.lock().ok().and_then(|it| it.clone()).unwrap_or_else(|| ".".to_owned());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{base}/dps-log.txt")) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 mod dir {
     use anyhow::Result;
 
@@ -138,6 +150,112 @@ mod dir {
     pub fn respacks() -> Result<String> {
         ensure("data/respack")
     }
+
+    /// 本地谱面记录名去掉难度后缀后的文件夹：`custom/<uuid>#HD` → `custom/<uuid>`。
+    ///
+    /// 集合式谱面一档难度一条记录，记录名带 `#<难度>` 后缀，但磁盘上只有一个文件夹。
+    pub fn chart_folder(local: &str) -> &str {
+        dps::fs::split_local_path(local).0
+    }
+
+    /// 本地谱面记录所在文件夹的路径。
+    pub fn chart_path(local: &str) -> Result<String> {
+        Ok(format!("{}/{}", charts()?, chart_folder(local)))
+    }
+
+    /// 本地谱面记录存自己那一档信息用的文件名：`info.yml` 或 `info_<难度>.yml`。
+    pub fn chart_info_file(local: &str) -> String {
+        dps::fs::difficulty_info_name(dps::fs::split_local_path(local).1)
+    }
+
+    /// 读本地谱面记录自己的信息文件，返回实际文件名与内容。
+    ///
+    /// 信息文件名不固定：主难度是 `info.yml`，其余难度是 `info_<难度>.yml`，扩展名还可能是
+    /// `yaml` / `txt` / `csv`（旧谱面与集合式谱面的 `.txt` 很常见），所以按候选名逐个试；
+    /// 记录的难度名跟文件夹里的信息文件对不上时，再退到文件夹里现存的任一档。
+    pub fn read_chart_info(local: &str) -> Result<(String, Vec<u8>)> {
+        use std::io::ErrorKind;
+
+        let folder = std::path::PathBuf::from(chart_path(local)?);
+        let expected = chart_info_file(local);
+        let stem = expected.rsplit_once('.').map(|(it, _)| it).unwrap_or(&expected);
+        let mut names: Vec<String> = ["yml", "yaml", "txt", "csv"].iter().map(|ext| format!("{stem}.{ext}")).collect();
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            let mut others: Vec<String> = entries
+                .flatten()
+                .filter_map(|ent| ent.file_name().to_str().map(str::to_owned))
+                .filter(|name| {
+                    name.starts_with("info.") || !dps::fs::collection_difficulties(std::slice::from_ref(name)).is_empty()
+                })
+                .collect();
+            others.sort();
+            names.extend(others);
+        }
+        for name in names {
+            match std::fs::read(folder.join(&name)) {
+                Ok(bytes) => return Ok((name, bytes)),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        anyhow::bail!("找不到谱面信息文件：{}", folder.display())
+    }
+
+    /// 删掉一条本地谱面记录对应的文件。
+    ///
+    /// 集合式谱面一档难度一条记录、共用一个文件夹：只删这一档自己的 `info_<难度>.*` 与它指向的
+    /// 谱面文件，同文件夹其它难度的信息、曲绘与音乐都留着；这个文件夹一档难度都不剩时才整个删掉。
+    pub fn remove_local_chart(local: &str) -> anyhow::Result<()> {
+        use std::io::ErrorKind;
+
+        let folder = std::path::PathBuf::from(chart_path(local)?);
+        if !folder.exists() {
+            return Ok(());
+        }
+        let (_, tag) = dps::fs::split_local_path(local);
+        // 信息文件：主难度是 `info.yml`，其它难度是 `info_<难度>.yml`；导入时同名的
+        // `.txt` / `.csv` 也可能还留着。`info.*` 与 `info_*.*` 都算信息文件。
+        let is_info = |name: &str| name.starts_with("info.") || !dps::fs::collection_difficulties(std::slice::from_ref(&name.to_string())).is_empty();
+        let mut names: Vec<String> = match tag {
+            Some(tag) => ["yml", "yaml", "txt", "csv"].map(|ext| format!("info_{tag}.{ext}")).to_vec(),
+            None => ["yml", "yaml", "txt", "csv"].map(|ext| format!("info.{ext}")).to_vec(),
+        };
+        // 同一档难度可能有两份信息（主难度同时有 `info.yml` 与 `info_<难度>.yml`），
+        // 先把这一档指向的谱面文件读出来，再按「谱面文件相同」把另一份信息也认成同一档。
+        let mut chart_files: Vec<String> = Vec::new();
+        for name in &names {
+            let Ok(bytes) = std::fs::read(folder.join(name)) else { continue };
+            if let Ok(info) = dps::fs::parse_info_file(name, &bytes) {
+                if !info.chart.is_empty() {
+                    chart_files.push(info.chart);
+                }
+            }
+        }
+        for entry in std::fs::read_dir(&folder)?.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if names.contains(&name) || !is_info(&name) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+            let Ok(info) = dps::fs::parse_info_file(&name, &bytes) else { continue };
+            if chart_files.contains(&info.chart) {
+                names.push(name);
+            }
+        }
+        for name in names.iter().chain(chart_files.iter()) {
+            match std::fs::remove_file(folder.join(name)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        // 还有别的难度留着就不动文件夹：曲绘与音乐是所有难度共用的。
+        let others = std::fs::read_dir(&folder)?.flatten().any(|it| is_info(&it.file_name().to_string_lossy()));
+        if !others {
+            std::fs::remove_dir_all(&folder)?;
+        }
+        Ok(())
+    }
 }
 
 /// 数据目录的绝对路径（`dir::root()` 给的是相对 exe 目录的写法，横幅与日志落点要绝对路径）。
@@ -179,6 +297,8 @@ async fn the_main() -> Result<()> {
     log::register();
 
     init_assets();
+    #[cfg(target_os = "android")]
+    android_log(&format!("assets: cwd={:?}", std::env::current_dir()));
 
     // 启动横幅直打 stderr，不受「日志输出到控制台」那个开关管：从 .bat 起的时候，
     // 至少能看出跑的是哪一份程序、数据和日志落在哪儿。
@@ -215,6 +335,11 @@ async fn the_main() -> Result<()> {
     }
 
     let dir = dir::root()?;
+    // 安卓没有终端：把 tracing 的日志也落到数据目录，排查时能一起取走。
+    #[cfg(target_os = "android")]
+    {
+        let _ = dps::log::init_log_file(std::path::Path::new(&dir), "dps");
+    }
     let mut data: Data = std::fs::read_to_string(format!("{dir}/data.json"))
         .map_err(anyhow::Error::new)
         .and_then(|s| Ok(serde_json::from_str(&s)?))
@@ -222,6 +347,8 @@ async fn the_main() -> Result<()> {
     data.init().await?;
     set_data(data);
     sync_data();
+    #[cfg(target_os = "android")]
+    android_log(&format!("data loaded: dir={dir:?}"));
 
     let activity_lifecycle = {
         let (tx, rx) = mpsc::channel();
@@ -253,8 +380,12 @@ async fn the_main() -> Result<()> {
     // 与 `SharedState` 的画笔共用 `font.ttf`：界面与游戏文字用同一份字体，省得再带一个字体文件。
     let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
     let mut painter = TextPainter::new(font);
+    #[cfg(target_os = "android")]
+    android_log("font loaded");
 
     let mut main = Main::new(Box::new(MainScene::new().await?), TimeManager::default(), None).await?;
+    #[cfg(target_os = "android")]
+    android_log("Main::new done");
 
     let tm = TimeManager::default();
 
@@ -287,6 +418,8 @@ async fn the_main() -> Result<()> {
         if let Err(err) = res {
             //error!("uncaught error: {err:?}");
             eprint!("uncaught error: {err:?}");
+            #[cfg(target_os = "android")]
+            android_log(&format!("frame error: {err:?}"));
             show_error(err);
         }
         if main.should_exit() {
@@ -393,10 +526,24 @@ fn build_global_window_conf() -> Conf {
 
 #[no_mangle]
 pub extern "C" fn quad_main() {
+    #[cfg(target_os = "android")]
+    {
+        android_log("quad_main: enter");
+        // panic 在安卓上只会进 stderr（看不到），统一落盘；带回溯方便定位。
+        std::panic::set_hook(Box::new(|info| {
+            android_log(&format!("panic: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        }));
+    }
     macroquad::Window::from_config(build_global_window_conf(), async {
+        #[cfg(target_os = "android")]
+        android_log("window created, the_main start");
         if let Err(err) = the_main().await {
             error!("Error: {:?}", err);
+            #[cfg(target_os = "android")]
+            android_log(&format!("the_main error: {err:?}"));
         }
+        #[cfg(target_os = "android")]
+        android_log("the_main returned");
     });
 }
 

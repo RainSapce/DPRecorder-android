@@ -38,6 +38,11 @@ pub struct Zone {
     pub active: bool,
     /// Ready 层在 `enableTime` 之前的最后 0.5 秒内选中。
     pub ready: bool,
+    /// Ready 一闪一闪的强度（0~1，只有 [`Self::ready`] 为真时才有意义）。
+    ///
+    /// rpe-next 的 ready 期不是恒亮，而是按 `(1 + cos(φ·6π)) / 2` 闪三次；原生噪域的
+    /// ready 已经在自己的透明度里体现了这一点，填 1 表示「不用再调」。
+    pub ready_mix: f32,
     /// 这一帧处在 `appearTime..enableTime`（「还没生效」那一段）。
     ///
     /// 「岩浆噪域」用它决定这块该印 netherrock 还是 lava：`Disabled` 与 `DisabledOut`
@@ -78,7 +83,8 @@ impl Zone {
 }
 
 impl Zone {
-    pub fn from_area(area: &BlockArea, time: f64, aspect: f32) -> Option<Self> {
+    /// `swap` = 「激活性对调」：见 [`BlockArea::is_active`]，只换画法不换出现时刻。
+    pub fn from_area(area: &BlockArea, time: f64, aspect: f32, swap: bool) -> Option<Self> {
         let phase = area.phase(time);
         if phase == BlockPhase::HiddenBefore || phase == BlockPhase::HiddenAfter {
             return None;
@@ -88,7 +94,7 @@ impl Zone {
         if half.x == 0. || half.y == 0. {
             return None;
         }
-        let active = phase == BlockPhase::Active;
+        let active = area.is_active(time, swap);
         let fades_in = area.phase(area.appear_time) != BlockPhase::Active;
         Some(Self {
             center: tr.center,
@@ -97,6 +103,8 @@ impl Zone {
             invert: area.is_subtract,
             active,
             ready: !active && time < area.enable_time && time >= area.enable_time - 0.5,
+            // 原生噪域的 ready 已经在 `opacity` 里渐显了，这里不再额外调制。
+            ready_mix: 1.,
             before_enable: !active && time < area.enable_time,
             opacity: if !active && fades_in {
                 ((time - area.appear_time) / 0.5).clamp(0., 1.) as f32
@@ -183,6 +191,8 @@ static NOISE_TEX: Lazy<Texture2D> = Lazy::new(|| tex(include_bytes!("../../../..
 const FLOATS: &[(&str, f32)] = &[
     ("_EdgeOpacity", 0.8),
     ("_FillStrength", 0.667),
+    // 本仓库新增（「火花层」）：背景混入低于官方值时，单独叠回去的原始火花权重。0 = 不加。
+    ("_SparkLayer", 0.),
     ("_FillOpacity", 0.667),
     ("_GlowIntensity", 0.8),
     ("_SparkMapOpacity", 5.69),
@@ -191,6 +201,9 @@ const FLOATS: &[(&str, f32)] = &[
     ("_DisplaceBlendIntensity", 0.411),
     ("_DisplaceSpeed", 1.5),
     ("_DisplaceStrength", 0.15),
+    // 本仓库新增（「取色半径」）：官方在 `frag` 里把取色点的偏移写死成 `_DisplaceStrength`，
+    // 这里乘一个倍数，1.0 = 与官方逐位一致。
+    ("_ColorRadius", 1.),
     ("_TouchPosShine", 0.),
     ("_TouchPosRadius", 0.5),
     ("_TouchPosSDFSmoothness", 0.47),
@@ -217,6 +230,8 @@ const FLOATS: &[(&str, f32)] = &[
     ("_TouchDisplaceSpeed", 2.9),
     ("_TouchDisplaceStrength", 0.08),
     ("_NoiseEvoSpeed", 0.03),
+    // 本仓库新增（「取色模糊」）：场景快照的模糊半径，单位是快照纹素。0 = 官方逐像素单点取色。
+    ("_ColorBlur", 0.),
     ("_NoiseDirChangeSpeed", 60.),
     ("_NoiseDisplaceStrength", 1.),
     ("_NoiseRadius", 0.48),
@@ -239,6 +254,10 @@ const COLORS: &[(&str, [f32; 4])] = &[
     ("_TouchGlowColor", [1., 0., 0., 1.]),
 ];
 
+/// 官方火花色（`frag` 里那层红点阵的色调）。用户没填「火花颜色」时用它，
+/// 材质初始化与逐帧写回都从这里取，避免两处常数走散。
+const SPARK_TINT: [f32; 3] = [1., 0.28490567, 0.28490567];
+
 /// 取 `FLOATS` 里的上游默认值。
 ///
 /// 「简化噪域」会把其中几个 uniform 覆写成纯色模式需要的值，而 uniform 挂在材质上、
@@ -251,6 +270,15 @@ fn float_default(name: &str) -> f32 {
 /// 取 `COLORS` 里的上游默认值，见 [`float_default`]。
 fn color_default(name: &str) -> [f32; 4] {
     COLORS.iter().find(|(n, _)| *n == name).map(|(_, v)| *v).unwrap_or([0.; 4])
+}
+
+/// 界面里填的是不是官方色（逐分量差 < 1/255，等价于同一个十六进制值）。
+///
+/// 默认配置直接写官方色，好让面板显示实际颜色；但「边界 / 辉光颜色」在保持官方色时
+/// 仍要跟着「噪域颜色」做色相旋转，所以写入前用本函数把官方色当成「没改过」。
+fn is_official_color(name: &str, c: [f32; 3]) -> bool {
+    let d = color_default(name);
+    (0..3).all(|i| (c[i] - d[i]).abs() < 1. / 255.)
 }
 
 /// rgb → hsv 的**色相**（0~360 度）。灰阶（max == min）没有色相，返回 0。
@@ -453,7 +481,7 @@ fn load_block_material(disabled: bool, hover: bool, colored: bool) -> Result<Mat
     for (name, value) in COLORS {
         material.set_uniform(name, *value);
     }
-    material.set_uniform("_SparkTint", vec3(1., 0.28490567, 0.28490567));
+    material.set_uniform("_SparkTint", vec3(SPARK_TINT[0], SPARK_TINT[1], SPARK_TINT[2]));
     material.set_uniform("uDisabledSparkTint", vec3(0.31132078, 0.077830195, 0.077830195));
     material.set_uniform("_TouchPosCount", 0_i32);
     material.set_uniform("uLayer", if disabled { 0_i32 } else { 3_i32 });
@@ -1229,11 +1257,16 @@ fn set_fill_style(
         // `frag` 里写死 3.0）：两趟都先复位成官方默认值，避免「噪域扭曲」从关到开时
         // 上一帧写下的 1.0 留在材质上。
         m.set_uniform("_SnapshotPixelScale", float_default("_SnapshotPixelScale"));
+        // 「取色半径」：取色点偏移的倍数。这里**每帧都写**，不走下面那种「偏离默认才写」——
+        // 材质跨帧存活，从别的值改回 1.0 时也得真的写回去，否则上一帧的放大一直留着。
+        m.set_uniform("_ColorRadius", cfg.block_area_color_radius.max(0.));
+        // 「取色模糊」：同样每帧都写 —— 从模糊改回 0 时也得真的复位。
+        m.set_uniform("_ColorBlur", cfg.block_area_color_blur.max(0.));
         // 先把官方值复位（uniform 挂在材质上、跨帧跨 pass 存活，从简化切回来会残留覆写）。
         if disabled {
             let c = color_default("uDisabledFillColor");
             m.set_uniform("uDisabledFillColor", vec4(c[0], c[1], c[2], c[3]));
-            m.set_uniform("uDisabledFillOpacity", float_default("uDisabledFillOpacity"));
+            m.set_uniform("uDisabledFillOpacity", cfg.block_area_disabled_opacity.clamp(0., 1.));
             m.set_uniform("uDisabledSparkOpacity", float_default("uDisabledSparkOpacity"));
         } else {
             let c = color_default("_FillColor");
@@ -1242,12 +1275,33 @@ fn set_fill_style(
             // 「岩浆噪域」下填充必须是**纯贴图**：`frag:350-351` 会用 `_FillStrength` 把场景快照
             // 混进填充色（官方噪域正是靠它显示「被色调化 + 像素化的场景」，也正是它把岩浆混成
             // 一团发暗的褐色）。归零后填充就是贴图本身 × `_FillOpacity`。
-            m.set_uniform("_FillStrength", if lava { 0.0_f32 } else { float_default("_FillStrength") });
-            m.set_uniform("_EdgeOpacity", float_default("_EdgeOpacity"));
-            m.set_uniform("_GlowIntensity", float_default("_GlowIntensity"));
-            m.set_uniform("_ShineBrightness", float_default("_ShineBrightness"));
-            m.set_uniform("_DisplaceBlendIntensity", float_default("_DisplaceBlendIntensity"));
-            m.set_uniform("_SparkMapOpacity", float_default("_SparkMapOpacity"));
+            m.set_uniform(
+                "_FillStrength",
+                if lava { 0.0_f32 } else { cfg.block_area_fill_strength.clamp(0., 1.) },
+            );
+            // 「火花层」：合成里的火花和场景快照混在一起，背景混入一低就一起被抽掉了。
+            // 这里按被抽掉的比例把原始火花单独叠回去：默认 0.667 ⇒ 0（官方路径逐像素不变），
+            // 调到 0 ⇒ 1（纯色填充仍带火花）。岩浆噪域要干净贴图，保持 0。
+            let base_fill = float_default("_FillStrength");
+            let spark_layer = if lava {
+                0.0_f32
+            } else {
+                ((base_fill - cfg.block_area_fill_strength) / base_fill).clamp(0., 1.)
+            };
+            m.set_uniform("_SparkLayer", spark_layer);
+            // 「噪域外观」：边界不透明度、辉光强度、流光速度 / 亮度也逐帧写用户值 ——
+            // 这些 uniform 原先只有材质初始化时写的官方值，改回官方值时必须真的写回去。
+            m.set_uniform("_EdgeOpacity", cfg.block_area_edge_opacity.clamp(0., 1.));
+            m.set_uniform("_GlowIntensity", cfg.block_area_glow_intensity.max(0.));
+            m.set_uniform("_ShineSpeed", cfg.block_area_shine_speed.max(0.));
+            m.set_uniform("_ShineBrightness", cfg.block_area_shine_brightness.max(0.));
+            // 「火花强度」与「噪点演化速度」同理；火花关掉时由下面的分支再归零。
+            m.set_uniform("_SparkMapOpacity", cfg.block_area_spark_opacity.max(0.));
+            m.set_uniform("_NoiseEvoSpeed", cfg.block_area_noise_evo_speed.max(0.));
+            m.set_uniform("_DisplaceBlendIntensity", cfg.block_area_displace_blend.max(0.));
+            // 「火花色相抖动」「火花位移」同理逐帧写（官方 0.2 / 2.39）
+            m.set_uniform("_SparkHueShiftAmount", cfg.block_area_spark_hue_shift.max(0.));
+            m.set_uniform("_SparkDisplaceIntensity", cfg.block_area_spark_displace.max(0.));
             m.set_uniform("_BackgroundPixelScale", float_default("_BackgroundPixelScale"));
             // `_DisplaceStrength` 也要复位：下面「偏离默认才写」的写法在「噪域扭曲」从关到开、
             // 而扭曲强度又恰好等于官方默认值时会漏写，导致上一帧的 0 残留。
@@ -1264,6 +1318,40 @@ fn set_fill_style(
                 let c = rotate_hue(color_default(name), shift);
                 m.set_uniform(*name, vec4(c[0], c[1], c[2], c[3]));
             }
+        }
+        if !disabled {
+            // 「边界颜色 / 辉光颜色 / 火花颜色」：填了就用固定颜色，写在色相旋转之后（覆盖旋转结果）。
+            // 填的仍是官方色时按「没改过」处理，边界 / 辉光照旧跟着色相旋转 —— 默认配置里
+            // 写的就是官方色，这样界面能看到实际颜色，又不会把旋转链路掐断。旋转量为 0 时
+            // 要把官方色写回去：材质跨帧存活，不写回去的话上一帧的显式颜色会一直留着。
+            let rotated = shift.abs() > f32::EPSILON;
+            let edge = cfg
+                .block_area_edge_color
+                .filter(|c| !is_official_color("_EdgeColor", *c));
+            match (edge, rotated) {
+                (Some(c), _) => m.set_uniform("_EdgeColor", vec4(c[0], c[1], c[2], 1.)),
+                (None, false) => {
+                    let c = color_default("_EdgeColor");
+                    m.set_uniform("_EdgeColor", vec4(c[0], c[1], c[2], c[3]));
+                }
+                (None, true) => {}
+            }
+            let glow = cfg
+                .block_area_glow_color
+                .filter(|c| !is_official_color("_GlowColor", *c));
+            match (glow, rotated) {
+                (Some(c), _) => m.set_uniform("_GlowColor", vec4(c[0], c[1], c[2], 1.)),
+                (None, false) => {
+                    let c = color_default("_GlowColor");
+                    m.set_uniform("_GlowColor", vec4(c[0], c[1], c[2], c[3]));
+                }
+                (None, true) => {}
+            }
+            let spark = cfg.block_area_spark_color.unwrap_or(SPARK_TINT);
+            m.set_uniform("_SparkTint", vec3(spark[0], spark[1], spark[2]));
+            // 「噪域色调」：官方 `_NoiseTint` 是纯红 [1,0,0]，留空就写回官方值。
+            let noise_tint = cfg.block_area_noise_tint.unwrap_or([1., 0., 0.]);
+            m.set_uniform("_NoiseTint", vec4(noise_tint[0], noise_tint[1], noise_tint[2], 1.));
         }
         if !fill.spark || lava {
             // 「噪域火花」关闭（或「岩浆噪域」开着时的强制关闭）。火花是独立于场景快照的一项：
@@ -1344,6 +1432,9 @@ fn set_fill_style(
         // 而 uniform 注册的是 `Float1`（4 字节），miniquad 只会打印
         // `Trying to set uniform … sized 4 bytes value of 8 bytes` 然后**整个丢弃**这次写入。
         m.set_uniform("_FillStrength", 0.0_f32);
+        // 「火花层」也要清零：材质跨 pass 存活，完整噪域写进去的权重会漏到这里，
+        // 而简化噪域是特意把快照与火花一起关掉的。
+        m.set_uniform("_SparkLayer", 0.0_f32);
         m.set_uniform("_EdgeOpacity", 0.0_f32);
         m.set_uniform("_GlowIntensity", 0.0_f32);
         m.set_uniform("_ShineBrightness", 0.0_f32);
@@ -1439,6 +1530,7 @@ mod tests {
             invert: false,
             active: true,
             ready: false,
+            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,
@@ -1468,6 +1560,7 @@ mod tests {
             invert: false,
             active: true,
             ready: false,
+            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,

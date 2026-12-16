@@ -2,7 +2,7 @@ use crate::page::Fader;
 use macroquad::prelude::*;
 use dps::{
     ext::RectExt,
-    ui::{button_hit, rounded_rect_shadow, theme, DRectButton, RectButton, Scroll, ShadowConfig, Ui},
+    ui::{button_hit, rounded_rect_shadow, theme, window, DRectButton, RectButton, Scroll, ShadowConfig, Ui},
 };
 
 pub struct Popup {
@@ -32,6 +32,26 @@ impl Popup {
             fader: Fader::new().with_time(0.4).with_distance(0.04),
             changed: false,
         }
+    }
+
+    /// 单个选项的高度、字号与左内边距，跟着摆在旁边的那排按钮走
+    /// （例如导入菜单和导入按钮同尺寸）。
+    #[inline]
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    #[inline]
+    pub fn with_size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    #[inline]
+    pub fn with_left(mut self, left: f32) -> Self {
+        self.left = left;
+        self
     }
 
     #[inline]
@@ -85,13 +105,13 @@ impl Popup {
                     let alpha = alpha * c.a;
                     let r = Rect::new(0., 0., r.w, r.h);
                     let mut cfg = ShadowConfig {
-                        radius: 0.01,
+                        radius: 0.,
                         elevation: 0.01,
                         ..Default::default()
                     };
                     cfg.base *= alpha;
                     rounded_rect_shadow(ui, r, &cfg);
-                    ui.fill_path(&r.rounded(0.01), Color { a: alpha, ..ui.background() });
+                    window::panel(ui, r, alpha);
                     self.scroll.render(ui, |ui| {
                         for (id, (opt, btn)) in self.options.iter_mut().enumerate() {
                             if id != 0 {
@@ -103,12 +123,19 @@ impl Popup {
                             if chosen {
                                 ui.fill_rect(r.feather(-0.007), theme::with_alpha(theme::SURFACE_2, alpha));
                             }
+                            // 弹窗改成按钮尺寸后一屏放不下原来的字号，按可用宽度缩字号
+                            let avail = r.w - self.left * 2.;
+                            let mut size = self.size;
+                            let text_w = ui.text(opt.as_str()).pos(self.left, self.height / 2.).size(size).measure().w;
+                            if text_w > avail && text_w > f32::EPSILON {
+                                size *= avail / text_w;
+                            }
                             ui.text(opt.as_str())
                                 .pos(self.left, self.height / 2.)
                                 .anchor(0., 0.5)
                                 .no_baseline()
-                                .size(self.size)
-                                .max_width(r.w - self.left * 2.)
+                                .size(size)
+                                .max_width(avail)
                                 .color(theme::with_alpha(if chosen { theme::ACCENT } else { theme::TEXT_SECONDARY }, alpha))
                                 .draw();
                             ui.dy(self.height);

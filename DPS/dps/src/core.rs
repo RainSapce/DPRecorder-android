@@ -12,7 +12,7 @@ pub type Matrix = nalgebra::Matrix3<f32>;
 mod anim;
 pub use anim::{Anim, AnimFloat, AnimFloatF64, AnimVector, Keyframe};
 
-mod block_area;
+pub(crate) mod block_area;
 pub use block_area::simple as simple_block_area;
 pub use block_area::{
     assign_layers as assign_next_layers, block_touch_blocked, collect_zones, ease as block_area_ease, group_block_areas, is_native_block_area,
@@ -45,6 +45,8 @@ pub mod chart_mod;
 
 pub mod fixed_lane;
 
+pub mod stutter_speed;
+
 pub mod jingluan_sp;
 
 pub mod message_sp;
@@ -58,15 +60,21 @@ pub mod qzkago_sp;
 mod render;
 pub use render::{copy_fbo, internal_id, MSRenderTarget};
 
+pub mod rotary;
+
 mod resource;
-pub use resource::{DigitStyle, NoteStyle, ParticleEmitter, ResPackInfo, Resource, ResourcePack, SfxMap, BUFFER_SIZE, DPI_VALUE};
+pub use resource::{
+    hit_clips, DigitStyle, NoteStyle, ParticleEmitter, ResPackInfo, Resource, ResourcePack, SfxMap, BUFFER_SIZE, DPI_VALUE,
+};
 
 mod smooth;
 pub use smooth::Smooth;
 
+pub mod sweep;
+
 mod tween;
 pub use tween::{
-    easing_from, BezierTween, ClampedTween, CurveTween, GeneralIntegralTween, IntegralClampedTween, IntegralStaticTween, SpeedIntegralTween, StaticTween,
+    easing_from, BezierTween, ClampedTween, CurveTween, GeneralIntegralTween, IntegralClampedTween, IntegralStaticTween, ReversedTween, SpeedIntegralTween, StaticTween,
     TweenFunction, TweenId, TweenMajor, TweenMinor, Tweenable, TWEEN_FUNCTIONS,
 };
 
@@ -109,6 +117,7 @@ mod video_android;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub use video_android::cache_class as cache_video_class;
 pub mod water;
+pub mod lava;
 #[cfg(feature = "video")]
 pub use video::{Video, VideoAttach, VideoSource};
 

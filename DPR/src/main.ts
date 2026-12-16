@@ -14,7 +14,8 @@ import router from './router';
 import { syncChartAnimationDefaults } from './model';
 
 import { createVuetify } from 'vuetify';
-import * as components from 'vuetify/components';
+// 组件由 `vite-plugin-vuetify` 的按需引入在编译模板时逐个 import（见 `vite.config.ts`），
+// 这里只保留指令的全量注册（体积很小，且模板里的 `v-ripple` 等是运行时解析的）。
 import * as directives from 'vuetify/directives';
 import { aliases, mdi } from 'vuetify/iconsets/mdi';
 
@@ -36,7 +37,10 @@ import settingzhCN from './locales/zh-CN/setting.json';
 import taskzhCN from './locales/zh-CN/task.json';
 import noisePlayerzhCN from './locales/zh-CN/noise-player.json';
 import malodyzhCN from './locales/zh-CN/malody.json';
+import berryzhCN from './locales/zh-CN/berry.json';
+import pjskzhCN from './locales/zh-CN/pjsk.json';
 import debuggerzhCN from './locales/zh-CN/debugger.json';
+import scorezhCN from './locales/zh-CN/score.json';
 
 // 界面只有简体中文：没有语言切换，也不再读 localStorage 里的 `locale`
 // （旧版本存过 en / zh-TW，留着也不生效）。`t('key')` 的写法保留，键都在
@@ -56,7 +60,10 @@ const i18n = createI18n({
       ...taskzhCN,
       ...noisePlayerzhCN,
       ...malodyzhCN,
+      ...berryzhCN,
+      ...pjskzhCN,
       ...debuggerzhCN,
+      ...scorezhCN,
     },
   },
   legacy: false,
@@ -74,7 +81,6 @@ applyPhiTheme();
 moment.locale('zh-cn');
 
 const vuetify = createVuetify({
-  components,
   directives,
   defaults: {
     VCombobox: {

@@ -8,6 +8,8 @@ use crate::{
     judge::{HitSound, JudgeStatus},
 };
 use anyhow::{bail, Context, Result};
+use macroquad::math::vec2;
+use macroquad::prelude::Color;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use tracing::warn;
@@ -50,7 +52,7 @@ fn count_events(source: &str) -> (Vec<EventCounts>, usize) {
                     ensure_counts(&mut counts, id).notes += 1;
                 }
             }
-            [b'#'] | [b'&'] => {}
+            [b'#'] | [b'&'] | [b'~'] => {}
             [b'c', kind] => {
                 if let Some(Ok(id)) = it.next().map(str::parse::<usize>) {
                     let c = ensure_counts(&mut counts, id);
@@ -125,6 +127,22 @@ impl<'a, T: Iterator<Item = &'a str>> Take for T {
     }
 }
 
+/// 读 `~` 扩展行：`进度 横坐标` 成对出现，进度 `0` 是按键头、`1` 是尾端，
+/// 横坐标与按键行同一口径（÷ 1024）。这是 DPRecorder 自己扩展的 PEC 命令，
+/// Malody Slide 转出来的滑动长条用它，第三方 PEC 播放器不认识这一行。
+fn take_hold_path<'a, I: Iterator<Item = &'a str>>(it: &mut I, note: &mut Note) -> Result<()> {
+    let mut path = Vec::new();
+    while let Some(progress) = it.next() {
+        let progress = progress.parse::<f32>()?;
+        let x = it.take_f32()? / 1024.;
+        path.push(vec2(progress, x));
+    }
+    if path.len() >= 2 {
+        note.hold_path = Some(path.into_boxed_slice());
+    }
+    Ok(())
+}
+
 struct PECEvent {
     start_time: f64,
     end_time: f64,
@@ -154,6 +172,10 @@ struct PECJudgeLine {
     move_events: (Vec<PECEvent>, Vec<PECEvent>),
     rotate_events: Vec<PECEvent>,
     notes: Vec<Note>,
+    /// `cl` 命令给的半长；`None` 用全局的 `res.info.line_length`
+    length: Option<f32>,
+    /// `cc` 命令给的判定线颜色；`None` 用全局默认色
+    color: Option<Color>,
 }
 
 fn sanitize_events(events: &mut [PECEvent], id: usize, desc: &str) {
@@ -259,7 +281,7 @@ fn parse_judge_line(mut pec: PECJudgeLine, id: usize, max_time: f64) -> Result<J
             rotation: parse_events(pec.rotate_events, id, "rotate")?,
             scale: AnimVector(AnimFloat::fixed(3.91 / 6.), AnimFloat::default()),
         },
-        color: Anim::default(),
+        color: pec.color.map_or_else(Anim::default, Anim::fixed),
         ctrl_obj: RefCell::default(),
         kind: JudgeLineKind::Normal,
         height,
@@ -270,6 +292,7 @@ fn parse_judge_line(mut pec: PECJudgeLine, id: usize, max_time: f64) -> Result<J
         anchor: [0.5, 0.5],
         z_index: 0,
         show_below: false,
+        length: pec.length,
         attach_ui: None,
 
         cache,
@@ -292,6 +315,8 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
             ),
             rotate_events: Vec::with_capacity(c.rotate_events),
             notes: Vec::with_capacity(c.notes),
+            length: None,
+            color: None,
         })
         .collect();
     let mut bpm_list = Vec::with_capacity(bpm_count);
@@ -392,6 +417,9 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
                         hidden: false,
                         pure_config_noise: false,
                         water: Default::default(),
+                        lava: Default::default(),
+                        rotary_arc: None,
+                        hold_path: None,
                     });
                     if it.next() == Some("#") {
                         last_note!().speed = it.take_f64()?;
@@ -402,6 +430,9 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
                         if (size - 1.0).abs() >= EPS as f32 {
                             note.object.scale.0 = AnimFloat::fixed(size);
                         }
+                    }
+                    if it.next() == Some("~") {
+                        take_hold_path(&mut it, last_note!())?;
                     }
                 }
                 [b'#'] => {
@@ -414,6 +445,9 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
                         note.object.scale.0 = AnimFloat::fixed(size);
                     }
                 }
+                [b'~'] => {
+                    take_hold_path(&mut it, last_note!())?;
+                }
                 [b'c', kind] => {
                     let r = bpm!();
                     let line = get_line(&mut lines, it.take_usize()?);
@@ -422,6 +456,20 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
                         b'v' => {
                             line.speed_events.push((time, it.take_f64()? / 5.85));
                             max_time = max_time.max(time);
+                        }
+                        // 判定线半长：本程序扩展，`cl <line> <time> <length>`，`length` 是世界坐标
+                        // （画出来是 `[-length, length]` 这一段）。没有这一行的谱面按全局长度画。
+                        // 判定线颜色：本程序扩展，`cc <line> <time> <r> <g> <b> <a>`，四个分量都是 `0~1`。
+                        // 它只改判定线本体（贴图 / gif 判定线不跟着变），按键的颜色另由按键自己带。
+                        b'c' => {
+                            let r = it.take_f32()?;
+                            let g = it.take_f32()?;
+                            let b = it.take_f32()?;
+                            let a = it.take_f32()?;
+                            line.color = Some(Color::new(r, g, b, a));
+                        }
+                        b'l' => {
+                            line.length = Some(it.take_f32()?);
                         }
                         b'p' => {
                             let x = it.take_f32()?;

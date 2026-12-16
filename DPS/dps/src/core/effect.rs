@@ -2,6 +2,7 @@ use super::{Anim, Resource, Tweenable};
 use crate::ext::{get_viewport, screen_aspect};
 use anyhow::{anyhow, bail, Result};
 use macroquad::prelude::*;
+use macroquad::texture::RenderTarget;
 use miniquad::UniformType;
 use once_cell::sync::Lazy;
 use phf::phf_map;
@@ -82,6 +83,8 @@ pub trait Uniform {
     fn uniform_pair(&self) -> (String, UniformType);
     fn set_time(&mut self, t: f64);
     fn apply(&self, material: &Material);
+    /// 「谱面倒放」：把带时间轴的参数镜像到 `total - t`。常量参数不用管，默认什么都不做。
+    fn reverse(&mut self, _total: f64) {}
 }
 
 impl<T: UniformValue> Uniform for (String, T) {
@@ -108,6 +111,10 @@ impl<T: UniformValue + Tweenable> Uniform for (String, Anim<T>) {
     fn apply(&self, material: &Material) {
         material.set_uniform(&self.0, self.1.now());
     }
+
+    fn reverse(&mut self, total: f64) {
+        self.1.reverse(total);
+    }
 }
 
 /// 布尔参数单独实现：GLSL 的 `bool` uniform 在 GL 里按整数上传，
@@ -124,6 +131,10 @@ impl Uniform for (String, Anim<bool>) {
     fn apply(&self, material: &Material) {
         material.set_uniform(&self.0, i32::from(self.1.now()));
     }
+
+    fn reverse(&mut self, total: f64) {
+        self.1.reverse(total);
+    }
 }
 
 /// 着色器源码里写的布尔默认值（`uniform bool x; // %true%`），同样是按整数上传。
@@ -139,6 +150,19 @@ impl Uniform for (String, bool) {
     }
 }
 
+pub(super) struct EffectInput {
+    size: (i32, i32),
+    target: RenderTarget,
+    output: RenderTarget,
+}
+
+impl Drop for EffectInput {
+    fn drop(&mut self) {
+        self.target.delete();
+        self.output.delete();
+    }
+}
+
 pub struct Effect {
     time_range: Range<f64>,
     t: f64,
@@ -146,6 +170,7 @@ pub struct Effect {
     defaults: Vec<Box<dyn Uniform>>,
     uniforms: Vec<Box<dyn Uniform>>,
     pub global: bool,
+    pub(crate) chart_only: bool,
 }
 
 impl Effect {
@@ -155,6 +180,28 @@ impl Effect {
 
     pub fn get_rpe_preset(name: &str) -> Option<&'static str> {
         RPE_SHADERS.get(name).copied()
+    }
+
+    /// 「谱面倒放」：生效区间镜像到 `total - end .. total - start`，着色器里带时间轴的参数一起翻。
+    ///
+    /// 区间没有右端点（整段生效的特效，比如内置的 FXAA）就没有时间轴可翻，原样留着。
+    pub fn reverse(&mut self, total: f64) {
+        if !self.time_range.end.is_finite() {
+            return;
+        }
+        self.time_range = (total - self.time_range.end)..(total - self.time_range.start);
+        for uniform in &mut self.uniforms {
+            uniform.reverse(total);
+        }
+    }
+
+    /// 这个特效最晚的生效时刻，倒放选址用；整段生效的特效不参与。
+    pub fn max_time(&self) -> f64 {
+        let mut max = if self.time_range.end.is_finite() { self.time_range.end } else { 0. };
+        if self.time_range.start.is_finite() {
+            max = max.max(self.time_range.start);
+        }
+        max
     }
 
     pub fn new(time_range: Range<f64>, shader: &str, uniforms: Vec<Box<dyn Uniform>>, global: bool) -> Result<Self> {
@@ -215,6 +262,7 @@ impl Effect {
         add_uniform(("time".to_owned(), UniformType::Float1));
         add_uniform(("screenSize".to_owned(), UniformType::Float2));
         add_uniform(("UVScale".to_owned(), UniformType::Float2));
+        add_uniform(("ChartInputUV".to_owned(), UniformType::Float4));
         for u in &uniforms {
             add_uniform(u.uniform_pair());
         }
@@ -233,6 +281,7 @@ impl Effect {
             )?,
             uniforms,
             global,
+            chart_only: false,
         })
     }
 
@@ -246,8 +295,12 @@ impl Effect {
         }
     }
 
-    pub fn render(&self, res: &mut Resource) {
-        if !self.time_range.contains(&self.t) {
+    pub(crate) fn is_active(&self) -> bool {
+        self.time_range.contains(&self.t)
+    }
+
+    pub fn render(&self, res: &mut Resource, chart_rect: (i32, i32, i32, i32)) {
+        if !self.is_active() {
             return;
         }
         let mut gl = unsafe { get_internal_gl() };
@@ -267,20 +320,97 @@ impl Effect {
         let Some(target) = res.chart_target.as_mut() else {
             return;
         };
+        let (width, height) = target.dim();
+        let (x, y, w, h) = chart_rect;
+        let x0 = x.clamp(0, width as i32);
+        let y0 = y.clamp(0, height as i32);
+        let x1 = (x + w).clamp(x0, width as i32);
+        let y1 = (y + h).clamp(y0, height as i32);
+        let clip = (res.config.effect_chart_input && self.chart_only && !cfg!(target_arch = "wasm32")
+            && (x0, y0, x1, y1) != (0, 0, width as i32, height as i32))
+            .then_some((x0, height as i32 - y1, x1 - x0, y1 - y0));
+        if clip.is_some_and(|(_, _, w, h)| w == 0 || h == 0) {
+            return;
+        }
         target.swap();
-        let tex = target.old().texture;
+        let mut tex = target.old().texture;
+        let full_output = target.output();
+        let mut output = full_output;
+        gl.quad_gl.render_pass(Some(full_output.render_pass));
+        let vp = get_viewport();
+        let saved_viewport = gl.quad_gl.get_viewport();
+        if let Some((_, _, w, h)) = clip {
+            let source = super::internal_id(target.old());
+            let destination = super::internal_id(full_output);
+            let size = (w, h);
+            if res.effect_input.as_ref().is_none_or(|input| input.size != size) {
+                res.effect_input = Some(EffectInput {
+                    size,
+                    target: render_target(w as u32, h as u32),
+                    output: render_target(w as u32, h as u32),
+                });
+            }
+            let input = res.effect_input.as_ref().unwrap();
+            tex = input.target.texture;
+            output = input.output;
+            let input_fbo = super::internal_id(input.target);
+            let output_fbo = super::internal_id(output);
+            // Preserve the full frame and initialize the local output for blending.
+            let copied = unsafe {
+                use miniquad::gl::*;
+                glDisable(GL_SCISSOR_TEST);
+                let result = super::copy_fbo(source, destination, target.dim())
+                    && super::render::copy_fbo_region(source, input_fbo, (x0, y0), (0, 0), size)
+                    && super::copy_fbo(input_fbo, output_fbo, (w as u32, h as u32));
+                glEnable(GL_SCISSOR_TEST);
+                result
+            };
+            if !copied {
+                target.swap();
+                gl.quad_gl.render_pass(Some(target.output().render_pass));
+                return;
+            }
+            gl.quad_gl.viewport(None);
+        }
         self.material.set_texture("screenTexture", tex);
         let screen_dim = vec2(tex.width(), tex.height());
         self.material.set_uniform("screenSize", screen_dim);
-        gl.quad_gl.render_pass(Some(target.output().render_pass));
+        gl.quad_gl.render_pass(Some(output.render_pass));
 
-        let vp = get_viewport();
         self.material.set_uniform("UVScale", vec2(vp.2 as _, vp.3 as _) / screen_dim);
+        // The viewport and the copied rectangle both use framebuffer coordinates.
+        // Map viewport-relative coordinates to the cropped texture's pixel grid.
+        let chart_uv = clip.map_or(Vec4::ZERO, |(_, _, w, h)| {
+            vec4(
+                (vp.0 - x0) as f32 / w as f32,
+                (vp.1 - y0) as f32 / h as f32,
+                vp.2 as f32 / w as f32,
+                vp.3 as f32 / h as f32,
+            )
+        });
+        self.material.set_uniform("ChartInputUV", chart_uv);
 
         gl_use_material(self.material);
         let top = 1. / if self.global { screen_aspect() } else { res.aspect_ratio };
         draw_rectangle(-1., -top, 2., top * 2., WHITE);
         gl_use_default_material();
+        if let Some((_, _, w, h)) = clip {
+            gl.flush();
+            gl.quad_gl.viewport(saved_viewport);
+            let copied = unsafe {
+                use miniquad::gl::*;
+                glDisable(GL_SCISSOR_TEST);
+                let result = super::render::copy_fbo_region(
+                    super::internal_id(output), super::internal_id(full_output), (0, 0), (x0, y0), (w, h),
+                );
+                glEnable(GL_SCISSOR_TEST);
+                result
+            };
+            if !copied {
+                target.swap();
+            }
+            gl.quad_gl.render_pass(Some(target.output().render_pass));
+        }
     }
 }
 
@@ -300,8 +430,15 @@ varying vec2 uv;
 uniform mat4 Model;
 uniform mat4 Projection;
 uniform vec2 UVScale;
+uniform vec4 ChartInputUV;
 
 void main() {
     gl_Position = Projection * Model * vec4(position, 1);
-    uv = (texcoord - vec2(0.5)) * UVScale + vec2(0.5);
+    if (ChartInputUV.z > 0.0) {
+        vec2 viewportUV = gl_Position.xy / gl_Position.w * 0.5 + vec2(0.5);
+        uv = ChartInputUV.xy + viewportUV * ChartInputUV.zw;
+        gl_Position.xy = (uv * 2.0 - vec2(1.0)) * gl_Position.w;
+    } else {
+        uv = (texcoord - vec2(0.5)) * UVScale + vec2(0.5);
+    }
 }"#;

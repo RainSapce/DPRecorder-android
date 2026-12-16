@@ -197,6 +197,18 @@ pub fn init_log_file(dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// 打开一份**指定文件名**的日志（不按天追加，每次运行一份）。
+///
+/// DPR 用它给每次启动写 `日期_时间_setup.log`：文件名里带时间与用途，翻日志时不用先猜
+/// 「今天是哪一份、里面混了几次运行」。DPS 仍然走上面的按天文件。
+pub fn init_log_file_named(dir: &Path, file_name: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(file_name);
+    open_log(&path)?;
+    set_log_file_path(path.clone());
+    Ok(path)
+}
+
 /// 往日志文件里追加一行人看的文字（没初始化成功就什么也不做）。
 ///
 /// 行尾换行去掉、ANSI 颜色码剥掉 —— 这份文件是要给人看、给 issue 贴的纯文本。
@@ -296,8 +308,7 @@ where
         let meta = event.metadata();
 
         let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        // 这个 cfg 门控是个 bug：下面 323 行的落盘日志无条件用到 `level`，
-        // 一旦真按 android 编就报 E0425。安卓端也要写日志文件，所以不门控。
+        // 落盘那份与终端那份共用这一串：Android 上没有终端分支，但 `plain` 一直要用。
         let level = match *meta.level() {
             Level::TRACE => "TRACE",
             Level::DEBUG => "DEBUG",

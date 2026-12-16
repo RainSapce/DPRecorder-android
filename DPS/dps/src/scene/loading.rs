@@ -27,7 +27,8 @@ pub type UpdateFn = Box<dyn FnMut(f64, &mut Resource, &mut Judge)>;
 pub struct BasicPlayer {
     pub avatar: Option<SafeTexture>,
     pub id: i32,
-    pub rks: f32,
+    /// 结算界面画在名字下面的 RKS；`None` = 不显示这一行。
+    pub rks: Option<f32>,
 }
 
 pub struct LoadingScene {
@@ -52,8 +53,15 @@ impl LoadingScene {
 
         let mut blurred_rgb = image.to_rgb8();
         let mut vec = unsafe { Vec::from_raw_parts(std::mem::transmute(blurred_rgb.as_mut_ptr()), size, size) };
-        // 旧版本UI 不开启曲绘模糊
-        fastblur::gaussian_blur(&mut vec, w as _, h as _, config.bg_blurriness);
+        // 旧版本UI 不开启曲绘模糊。
+        // 「Milthm UI」按参考工程的 `backgroundTextureBlurRadius = 1 / 20` 糊 ——
+        // 半径是按纹素尺寸（宽 + 高）算的，比「曲绘模糊」那个固定像素值随图变大。
+        let blur = if config.render_ui_milthm {
+            (w + h) as f32 / 20.
+        } else {
+            config.bg_blurriness
+        };
+        fastblur::gaussian_blur(&mut vec, w as _, h as _, blur);
         std::mem::forget(vec);
         let mut blurred = Vec::with_capacity(size * 4);
         for input in blurred_rgb.chunks_exact(3) {
@@ -102,7 +110,11 @@ impl LoadingScene {
 
             info.tip = Some(tips.choose(&mut rng()).unwrap().to_owned());
         }
-        let future = Box::pin(GameScene::new(preload_chart, mode, info.clone(), config.clone(), fs, player, background.clone(), illustration.clone(), upload_fn, update_fn));
+        // 谱面包自带的谱面修改（DPE 生成的 `.pez` 里那份 `config.toml`）：只盖进这一局的
+        // 游玩配置，加载界面仍旧用玩家自己的设置。
+        let mut play_config = config.clone();
+        crate::fs::apply_chart_config(fs.as_mut(), &mut play_config).await;
+        let future = Box::pin(GameScene::new(preload_chart, mode, info.clone(), play_config, fs, player, background.clone(), illustration.clone(), upload_fn, update_fn));
         let charter = Regex::new(r"\[!:[0-9]+:([^:]*)\]").unwrap().replace_all(&info.charter, "$1").to_string();
 
         Ok(Self {
@@ -160,6 +172,9 @@ impl Scene for LoadingScene {
             render_target: self.target,
             ..Default::default()
         });
+        // 关掉背景（`render_bg = false`）时整屏没有东西铺满，不清帧的话上一帧就留在屏幕上，
+        // 看起来是加载界面也在拖影。背景开着时这一下也照做，反正紧接着会被整张背景盖住。
+        clear_background(BLACK);
         if self.config.render_bg {
             draw_background(*self.background, self.config.render_bg_dim);
         }

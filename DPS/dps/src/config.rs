@@ -15,6 +15,7 @@ bitflags! {
         const FLIP_X = 2;
         const FADE_OUT = 4;
         const FULL_SCREEN_JUDGE = 8;
+        const STRICT_JUDGE = 16;
     }
 }
 
@@ -126,7 +127,7 @@ pub struct Config {
     /// 「落点模拟」：只在 AUTOPLAY 下生效。
     ///
     /// 关掉时 AUTOPLAY 一律给 Perfect；打开时 HOLD 的落点不再跟手 —— 按下那一刻把落点钉在长条
-    /// 中心，之后长条自己移动，移出判定范围就按真实游玩那样在 `UP_TOLERANCE` 之后断连（Miss）。
+    /// 中心，之后长条自己移动，移出判定范围就按真实游玩那样断连（Miss）。
     /// 用来检查长条的移动会不会导致断连。
     pub touch_sim: bool,
     /// 「落点宽度」：模拟出来的落点（画成一颗半透明的蓝色球）的半径，谱面坐标。它同时是断连判据 ——
@@ -136,6 +137,20 @@ pub struct Config {
     pub fxaa: bool,
     pub interactive: bool,
     pub note_scale: f32,
+    /// 「统一缩放」：各键型贴图按同一比例缩放，关掉时按各自宽高比拉伸
+    pub note_uniform_scale: bool,
+    /// 「长按局部遮挡」：长按条身被头尾端帽遮住的那一段按端帽裁掉
+    pub hold_partial_cover: bool,
+    /// 「负长度长按」：允许长按条长度为负（头尾互换），画出来是反向的条
+    pub negative_length_hold: bool,
+    /// 长按条粒子的间隔倍率：1.0 = 资源包默认，越小粒子越密
+    pub hold_particle_interval_ratio: f32,
+    /// 判定线长度（屏宽 / 10），默认 6.0
+    pub line_length: f32,
+    /// 背景黑色遮罩的不透明度（0~1），0 = 不压暗
+    pub background_dim: f32,
+    /// 玩家头像：结算界面用的图片路径，留空表示不画
+    pub player_avatar: String,
     pub mods: Mods,
     pub mp_enabled: bool,
     pub mp_address: String,
@@ -154,11 +169,35 @@ pub struct Config {
     /// 打击特效跟随按键旋转：开启时打击特效贴图跟着按键的判定线旋转角一起转；
     /// 关闭时沿用资源包 `info.yml` 里的 `hitFxRotate`
     pub hit_fx_follow_rotation: bool,
+    /// 「正弦轨迹」：按键整体一直上下跳动。纯视觉 —— 只动模型矩阵，判定用的时刻 / 高度一个字节都不动。
+    /// 轨迹是正弦 `y = A · sin(ω t + φ)`（勾了「整体绝对值」就是 `A · |sin(ω t + φ)|`），t 是谱面时间
+    pub note_bounce: bool,
+    /// 「正弦轨迹」的 A：幅度，世界单位，1.0 = 屏幕半高（默认 0.05，即半高的 5%）。
+    /// 幅度按屏幕高度算而不是按谱面高度算，换分辨率 / 换画幅时看到的跳动比例一致
+    pub note_bounce_amplitude: f32,
+    /// 「正弦轨迹」的 ω：角频率（rad/s，默认 12.566 = 每秒 2 个周期）
+    pub note_bounce_omega: f32,
+    /// 「正弦轨迹」的 φ：相位（弧度，默认 0），整体时间上的平移
+    pub note_bounce_phase: f32,
+    /// 「正弦轨迹」的整体绝对值：打开后取 `|sin|`，只朝一个方向跳（像球落地反弹），关掉则上下对称
+    pub note_bounce_absolute: bool,
+    /// 「卡顿变速」：全谱按固定周期「停一下、再窜一下」，像原谱里那种一闪一闪的变速。
+    /// 改的是谱面的滚动速度曲线，不是纯视觉：按键高度按新曲线重新烘焙，判定时刻仍落在判定线上
+    pub stutter_speed: bool,
+    /// 「卡顿变速」的周期（秒，默认 0.2）：每段「冻结 + 冲刺」的总长，0.2 = 每秒 5 闪
+    pub stutter_speed_interval: f32,
+    /// 「卡顿变速」每周期里冻结的比例（0~0.99，默认 0.8）：前 80% 停住，后 20% 按 5 倍速冲过去
+    pub stutter_speed_freeze: f32,
+    /// 「谱面倒放」：整张谱面与音乐都从结尾往开头放，按键的落点不变（进度条倒转、分数显示改为扣分）
+    pub reverse: bool,
     pub player_name: String,
     pub player_rks: f32,
     pub res_pack_path: Option<String>,
     pub sample_count: u32,
     pub low_resolution_mode: bool,
+    /// 渲染分辨率倍率（0.25~1.0，1 = 按窗口原尺寸渲染）：小于 1 时谱面画进一张更小的缓冲
+    /// 再放大到窗口，省性能 / 出颗粒感；与「低分辨率模式」互斥时以低分辨率模式（×0.5）为准
+    pub render_scale: f32,
     pub show_acc: bool,
     pub speed: f32,
     pub touch_debug: bool,
@@ -167,6 +206,24 @@ pub struct Config {
     pub volume_bgm: f32,
     pub watermark: String,
     pub notecolor: String,
+    /// 按键不透明度：乘在按键的 alpha 上，长按条、贴图、文字一起变。1 = 原样，0 = 完全看不见。
+    pub note_alpha: f32,
+    /// TAP 不透明度：只压暗 TAP 的贴图，其余键型、判定范围与判定规则都不受影响。1 = 原样。
+    pub tap_alpha: f32,
+    /// HOLD 不透明度：只压暗 HOLD 的头尾与条身（条身还要再乘「长按条透明度」）。1 = 原样。
+    pub hold_alpha: f32,
+    /// FLICK 不透明度：只压暗 FLICK 的贴图。1 = 原样，0 = 完全看不见。
+    pub flick_alpha: f32,
+    /// DRAG 不透明度：只压暗 DRAG 的贴图，其余键型、判定范围与判定规则都不受影响。1 = 原样。
+    pub drag_alpha: f32,
+    /// 长按条本体不透明度：只压暗条身，头尾端帽仍按「按键透明度」画。曲线 / 扫线 / 旋转式的
+    /// 条身与端帽是同一笔画出来的，那几条路径整条一起变
+    pub hold_body_alpha: f32,
+    /// 长按条宽度倍率（1 = 皮肤原样）：条身与头尾端帽的横向尺寸一起放大 / 缩小
+    pub hold_width_scale: f32,
+    /// 拉伸按键优化：按键被横向拉伸（对象横向缩放大于纵向）时，把贴图拆成固定片与拉伸片
+    /// 分别画，端帽与 FLICK 中间的图标保持原比例。关闭或没有拉伸时整段原样画
+    pub note_split_stretch: bool,
     /// 「Rr」演出：由输入谱面文件名强制开启，不暴露成配置项；排版的这几项调试只在这一模式下生效。
     pub rr_sp: bool,
     /// 「Rr」演出 · 打击特效调试：颜色覆盖（`#RRGGBB`）。留空则用全局的 `hitcolor`，再没有就用资源包里的 AP 色。
@@ -176,6 +233,26 @@ pub struct Config {
     /// 「Rr」演出 · 打击特效调试：动画速度倍率，1.0 为资源包自带的时长，2.0 则整段动画快一倍。
     pub rr_hit_fx_speed: f32,
     pub hitcolor: String,
+    /// 打击特效大小倍率（1 = 资源包原值）：乘在资源包自带的 `hitFxScale` 上
+    pub hit_fx_scale: f32,
+    /// 打击特效不透明度（1 = 原样，0 = 完全看不见）
+    pub hit_fx_alpha: f32,
+    /// 打击特效不透明度 · TAP：只压暗 TAP 的打击特效，其余键型不变（1 = 原样）
+    pub hit_fx_alpha_tap: f32,
+    /// 打击特效不透明度 · Drag（1 = 原样）
+    pub hit_fx_alpha_drag: f32,
+    /// 打击特效不透明度 · Hold（头、尾与持续粒子同一条透明度）
+    pub hit_fx_alpha_hold: f32,
+    /// 打击特效不透明度 · Flick
+    pub hit_fx_alpha_flick: f32,
+    /// 打击特效染色 · TAP（`#RRGGBB`，留空则沿用「打击特效染色」/ 资源包 AP 色）
+    pub hit_fx_color_tap: String,
+    /// 打击特效染色 · Drag（留空则沿用「打击特效染色」/ 资源包 AP 色）
+    pub hit_fx_color_drag: String,
+    /// 打击特效染色 · Hold（头、尾与持续粒子同色）
+    pub hit_fx_color_hold: String,
+    /// 打击特效染色 · Flick
+    pub hit_fx_color_flick: String,
     pub linecolor: String,
     pub roman: bool,
     pub chinese: bool,
@@ -192,7 +269,38 @@ pub struct Config {
 
     pub render_line: bool,
     pub render_line_extra: bool,
+    /// 「判定线粗细倍率」：线段判定线（`render_line` 的普通判定线）的粗细乘上这个值。
+    /// 1.0 = 皮肤原样，0.5 = 一半粗，2.0 = 两倍粗；贴图 / gif / 文字 / 画笔判定线不受影响。
+    pub line_thickness_scale: f32,
+    /// 「判定线不透明度」：判定线整体的 alpha 倍率（1 = 皮肤原样，0 = 整条不画）。
+    /// 只乘在判定线自己的 alpha 上，按键、判定范围与其它元素不受影响
+    pub line_alpha: f32,
+    pub hide_notes_on_negative_line_alpha: bool,
     pub render_note: bool,
+    /// 「噪域按键」：按键不再画皮肤贴图，而是把每个按键的矩形交给噪域那一层，用噪域材质画出来。
+    ///
+    /// 几何与位置和按键本体完全一致（同一套模型变换），只是换了渲染通路：`Note::render`
+    /// 把四边形推进 `Resource::note_noise_quads`，`block_area::native::render_all` 再把它们
+    /// 当成真方块并进噪域那一趟 —— 所以噪域材质、颜色、密度、扭曲全都跟着噪域配置走。
+    /// 曲线长条 / 旋转式弧线仍按原样画：它们的条身不是一块矩形，塞不进噪域方块。
+    pub noise_note: bool,
+    /// 「噪域按键」的染色：把按键那块噪域方块按**按键类型**上色 —— 取皮肤里那类按键贴图的
+    /// 代表色（Tap 蓝 / Drag 黄 / Flick 红 / Hold 灰蓝），再乘上这颗按键本来要画的颜色：
+    /// 没单独指定颜色时就是类型色，谱面或「按键染色」给了颜色时再跟着那个颜色偏。
+    ///
+    /// 只在 `noise_note` 打开时有效；关掉时噪域方块保持噪域原本的颜色。
+    pub noise_note_tint: bool,
+    /// 「噪域判定线」：判定线本体不再画直线，而是把每条判定线的矩形交给噪域那一层。
+    ///
+    /// 与「噪域按键」同一条通路：`JudgeLine::render` 把矩形推进 `Resource::line_noise_quads`，
+    /// `block_area::native::render_all` 再把它们当成真方块并进噪域那一趟 —— 所以噪域材质、
+    /// 颜色、密度、扭曲全都跟着噪域配置走。只对普通（线段）判定线生效：贴图 / gif / 文字 /
+    /// 画笔判定线不是一块矩形，仍按原样画。
+    pub noise_line: bool,
+    /// 「噪域判定线」的染色：把判定线那块噪域方块染成**这条判定线自己的颜色**。
+    ///
+    /// 只在 `noise_line` 打开时有效；关掉时噪域方块保持噪域原本的颜色。
+    pub noise_line_tint: bool,
     pub render_double_hint: bool,
     /// 「待判按键」：把**最近一个将要判定**的按键染成 `pending_note_color` 再画一遍。
     ///
@@ -210,6 +318,17 @@ pub struct Config {
     pub render_ui_score: bool,
     pub render_ui_combo: bool,
     pub render_ui_bar: bool,
+    /// 「Milthm 界面」：游玩界面换成 Milthm 的外观（HUD 布局与字体、圆形按键、判定线柔光、
+    /// 背景压暗糊化、噪声命中圈与散射粒子）。贴图与字体取自附带包 `appendant.milthm`。
+    pub render_ui_milthm: bool,
+    /// 「Milthm 界面」的打击特效大小倍率：命中圈直径与散射细条粗细一起乘，1 = 参考工程原大小。
+    pub milthm_hit_fx_scale: f32,
+    /// 「Milthm 界面」的粒子散射范围倍率：细条飞出的距离与下沉量一起乘，1 = 参考工程原距离。
+    pub milthm_hit_fx_range: f32,
+    /// 「Milthm 界面」的长条特效间隔（秒）：按住期间每隔这么久补一次散射粒子。
+    pub milthm_hold_fx_interval: f32,
+    /// 「Milthm 界面」的散射粒子大小倍率：在「打击特效大小」之外再乘一次细条粗细，只影响细条。
+    pub milthm_scatter_size: f32,
     /// 「颠倒界面」的谱面开关：谱面相对屏幕的水平中线（中心 X 轴）镜像。
     ///
     /// 靠 `Chart::render` 的模型矩阵把 y 比例取反实现（与 `flip_x` 的 x 比例取反对称），
@@ -578,14 +697,14 @@ pub struct Config {
     ///（整条按住期间都算「还没判完」，洞一直留着），其它音符取 `time`。设成 0 即
     ///「判定完立刻盖回去」。
     pub block_area_force_delay: f32,
-    /// 「反向强制定位」：把强制定位的那圈矩形**本身当作噪域画出来**，其余地方不再铺噪域
-    ///（默认关闭）。只在 `block_area_force_position` 打开时有意义：此时不再生成那块全屏
-    /// 合成噪域，屏幕上只有每个按键周围的长方形是噪域 —— 与「除了按键，哪里都是噪域」
+    /// 「反向强制定位」：把强制定位的那圈矩形**本身当作噪域画出来**（矩形里也挡触摸），其余
+    /// 地方不再铺噪域（默认关闭）。只在 `block_area_force_position` 打开时有意义：此时不再生成
+    /// 那块全屏合成噪域，屏幕上只有每个按键周围的长方形是噪域 —— 与「除了按键，哪里都是噪域」
     /// 正好相反。矩形上不印噪域编号。
     pub block_area_force_invert: bool,
     /// 「保留原噪域」：强制定位不再**丢掉**谱面自带的 `blockAreaList`，而是把它与全屏那块
     /// 合成噪域**叠在一起画**（原版噪域排在合成块之后 ⇒ 画在它上层，编号/贴图/简化文字都
-    /// 照旧）—— 默认关闭，即原来的行为「整层换成合成全屏噪域」。
+    /// 照旧）—— 默认关闭，即原来的行为「整层换成合成全屏噪域」。判定也保留它：原谱方块照样挡。
     ///
     /// 只在 `block_area_force_position` 打开时有意义。与「反向强制定位」同时打开时，谱面
     /// 自带的噪域照常保留，按键周围那圈矩形也照常是噪域。早退判据不受影响：开着强制定位
@@ -649,6 +768,18 @@ pub struct Config {
     /// 「噪域不透明度」：简化噪域填充的 alpha（0~1，默认 0.25）。< 1 时会另外补一圈合并后的
     /// 最外框，那一圈恒为 alpha = 1，不受这个值影响
     pub block_area_alpha: f32,
+    pub block_area_reveal: bool,
+    pub block_area_reveal_cutouts: bool,
+    pub block_area_reveal_outline: bool,
+    pub block_area_reveal_alpha: f32,
+    /// 「激活性对调」：把噪域「已生效」与「未生效」两种画法互换 —— 原本实心那段改用未生效
+    /// 的画法，`enable` 之前与 `disable` 之后反而按实心画。默认 `false`。
+    ///
+    /// 只换画法与遮挡，不换噪域的出现 / 消失时刻（`appear` / `disappear`）。也只作用于原生
+    /// （百分比）噪域：rpe-next 那套的生效期是一串区间而不是一对时刻，没有可对调的东西。
+    pub block_area_swap_activation: bool,
+    pub block_area_draw_on_top: bool,
+    pub block_area_ignore_skin: bool,
     /// 「噪域密度」：噪域边缘那圈像素颗粒的疏密，默认 2.5（= 1 时是上游硬编码的 `width / 8` 栅格）。
     /// 越大 ⇒ 颗粒格子越小、边缘越细越密、越贴近方块轮廓；越小 ⇒ 格子越大越粗。
     /// 落点是掩码栅格化的格边长（`native\mask.rs` 的 `Masks::cell`，`8 / density` 后夹到 2~32），
@@ -666,6 +797,19 @@ pub struct Config {
     /// 「扭曲强度」：噪声把采样坐标推开的幅度（`_DisplaceStrength`，官方 0.15）。
     /// 0 = 完全不扭曲，越大噪域里那层插画被揉得越厉害
     pub block_area_displace_strength: f32,
+    /// 「取色半径」：噪域从周围取色时把取色点再推开的倍数（`_ColorRadius`，默认 1.0 = 官方行为）。
+    ///
+    /// 噪域填的其实是「被噪声推开一段距离处的场景」：偏移 = 扭曲强度 × 本值 × 噪声位移向量，
+    /// 所以本值放大的是同一套噪声位移，不改变它的形状。0 = 只取原位颜色
+    ///（噪域与它盖住的那块画面同色），越大混进来的周围颜色越远。只在「噪域扭曲」开着时有意义。
+    pub block_area_color_radius: f32,
+    /// 「背景混入」：填充里露出底下画面的比例（`_FillStrength`，官方 0.667）。
+    ///
+    /// 噪域填充是「方块自己的颜色」与「该处的屏幕快照」混出来的：本值就是快照的权重。
+    /// 1 = 填充几乎全是背后的画面（只剩调色与火花），0 = 纯填充色 —— 噪域不再粘上背景的颜色，
+    /// 火花点阵也一并消失（它是跟着快照一起混进填充的那一层）。「岩浆噪域」开着时强制为 0。
+    /// 注意它不影响「取色半径」：那个只决定快照取哪个像素，本值决定这个像素的颜色占多少。
+    pub block_area_fill_strength: f32,
     /// 「颗粒大小」：场景快照的像素颗粒尺度（`_BackgroundPixelScale`，官方 6.0，代码里夹了下限 1.0）。
     /// 越大颗粒越粗，1 = 不像素化
     pub block_area_pixel_scale: f32,
@@ -680,6 +824,49 @@ pub struct Config {
     /// 把采样坐标推开，幅度是 `0.1 × 本值`（0.1 是上游硬编码），这个位移就是边缘锯齿的
     /// 唯一来源 —— 置 0 边缘会变成干净的直边矩形。默认 1.0（= 官方观感）
     pub block_area_edge_noise: f32,
+    /// 「边界不透明度」：噪域外圈那道描边的 alpha（`_EdgeOpacity`，官方 0.8）。
+    /// 置 0 只去掉描边，辉光与填充不受影响
+    pub block_area_edge_opacity: f32,
+    /// 「边界颜色」：噪域外圈描边的颜色。默认就是官方描边色；填的仍是官方色时
+    /// 跟着 `block_area_normal_color` 的色相旋转，换成别的颜色就固定用它
+    pub block_area_edge_color: Option<[f32; 3]>,
+    /// 「辉光强度」：描边外侧那圈辉光的强度（`_GlowIntensity`，官方 0.8），0 = 无辉光
+    pub block_area_glow_intensity: f32,
+    /// 「辉光颜色」：辉光的颜色。默认就是官方辉光色（同样跟着 `block_area_normal_color`
+    /// 的色相旋转）；换成别的颜色就固定用它
+    pub block_area_glow_color: Option<[f32; 3]>,
+    /// 「流光速度」：噪域表面那道光扫过的速度（`_ShineSpeed`，官方 37.9）。0 = 关掉流光
+    pub block_area_shine_speed: f32,
+    /// 「流光亮度」：流光叠在噪域上的亮度（`_ShineBrightness`，官方 0.12）
+    pub block_area_shine_brightness: f32,
+    /// 「未激活不透明度」：还没到生效时间的噪域块的 alpha（`uDisabledFillOpacity`，
+    /// 官方 0.4）。铺满全屏的谱面里调低它能让灰块退到背景里
+    pub block_area_disabled_opacity: f32,
+    /// 「取色模糊」：场景快照的模糊半径（`_ColorBlur`，单位是快照纹素，官方 0 = 不模糊）。
+    ///
+    /// 快照本来是每个像素单点取色，所以背景混入一开就能看出一块块像素；本值 > 0 时改成
+    /// 中心 + 上下左右 5 点平均（`1` 约等于 3×3 的观感），再大只是把采样点推得更开。
+    /// 只在「背景混入」大于 0 时有意义
+    pub block_area_color_blur: f32,
+    /// 「噪点演化速度」：噪域噪声图案本身的变化速度（`_NoiseEvoSpeed`，官方 0.03）。
+    /// 0 = 噪点完全静止，出片时画面不再自己抖动
+    pub block_area_noise_evo_speed: f32,
+    /// 「火花颜色」：火花点阵的颜色。默认就是官方火花色
+    pub block_area_spark_color: Option<[f32; 3]>,
+    /// 「火花强度」：火花点阵的密度 / 亮度（`_SparkMapOpacity`，官方 5.69）。
+    /// 「噪域火花」关掉时这一项不生效
+    pub block_area_spark_opacity: f32,
+    /// 「火花色相抖动」：火花点阵色相的随机偏移幅度（`_SparkHueShiftAmount`，官方 0.2）。
+    /// 0 = 每颗火花同色，1 以上变化更乱
+    pub block_area_spark_hue_shift: f32,
+    /// 「火花位移」：火花点阵取样点的偏移幅度（`_SparkDisplaceIntensity`，官方 2.39）。
+    /// 越大火花越散、越碎
+    pub block_area_spark_displace: f32,
+    /// 「噪域色调」：噪域亮部那层着色（`_NoiseTint`）。默认就是官方色
+    pub block_area_noise_tint: Option<[f32; 3]>,
+    /// 「填充明暗对比」：噪点把填充压暗的幅度（`_DisplaceBlendIntensity`，官方 0.411）。
+    /// 越大噪点越明显、填充越「脏」，0 = 填充是平的
+    pub block_area_displace_blend: f32,
     /// 「直接镂空」：简化噪域里不显示挖孔噪域（减算块），而是直接把它盖住的那片区域
     /// 还原成下面的画面，并照常生成合并最外框（默认关闭）
     pub direct_block_hollow: bool,
@@ -712,6 +899,9 @@ pub struct Config {
     /// （官方 `judge_range.glsl` 的语义 `alpha *= 1 - 噪域覆盖度`）；关闭时判定范围照常
     /// 叠在噪域之上。噪域本身没开时本项无效果。
     pub judge_range_noise_occlusion: bool,
+    /// 记住每张谱面的速度：开启后进入谱面时套用上次游玩该谱面时的速度，
+    /// 游戏内调速结束时会写回该谱面。关闭时永远用「谱面速度」的全局值。
+    pub remember_chart_speed: bool,
     /// 「拖影效果」：只保留最近几帧的残影。
     ///
     /// 谱面与界面画在一张专用累积缓冲上：每帧先把上一帧整屏铺回来，再整体压暗一点
@@ -729,15 +919,20 @@ pub struct Config {
     /// 「纯配置谱面 · 竖判定线」：判定时刻的角度接近竖直的按键分到屏幕左右两条竖判定线上，
     /// 横判定线只留横向的按键（见 `core::pure_config`）。默认打开。
     pub pure_config_chart_side_lines: bool,
+    /// 「Rizline · Phi 样式」：Rizline 谱面的按键换成 Phigros 的 TAP / HOLD / DRAG 材质，
+    /// 界面（连击、分数、曲名）也换成 DPS 自己的。判定线、轨道、演出与镜头缩放照谱面原样
+    /// （见 `crate::rizline`）。关闭时按键是 Rizline 的圆形材质、也不画 DPS 的 HUD。默认关闭。
+    pub rizline_phi_style: bool,
     /// 「纯配置谱面」竖判定线距**最近那条屏幕竖边**的距离：`0.5` 是屏幕正中、`0.1` 是离边一成。
     pub pure_config_chart_side_x: f32,
     /// 「纯配置谱面」竖直判定的角度阈值：判定时刻的角度与水平方向相差多少度以内仍算横向按键。
     /// 默认 45，也就是 -45~45 与 135~225 留在横判定线上。
     pub pure_config_chart_angle: f32,
     /// 「纯配置谱面 · 按键噪域」：判定时刻落在谱面噪域里的按键，渲染时在它周围长出一块噪域矩形
-    /// （与「反向强制定位」同一个观感，但只画在被盖住的按键上）。默认打开。
+    /// （与「反向强制定位」同一个观感，但只画在被盖住的按键上），判定时这块矩形也挡触摸。
+    /// 默认打开。
     pub pure_config_chart_noise: bool,
-    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.2 ⇒ 20% 屏高）。
+    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.1 ⇒ 10% 屏高）。
     /// 与「强制定位」那一组分开，是因为这一层只画在被噪域盖住的按键上，大小常要另调。
     pub pure_config_chart_noise_height: f32,
     /// 「纯配置谱面 · 按键噪域」矩形宽度：半宽 = 该值 × 屏幕高度 / 10（与判定范围同一套基准）。
@@ -761,6 +956,42 @@ pub struct Config {
     pub fixed_lane_hold_length: bool,
     /// 「定轨谱面」是否启用单侧第 3 条轨道：关掉时常规 4 条排不下的按键会叠在最近的轨道上。
     pub fixed_lane_third: bool,
+    /// 「旋转式谱面」：把所有按键钉在以屏幕中心为圆心、半径为 `rotary_chart_radius` 的圆周上，
+    /// 按键角度由判定时刻决定，一条穿过圆心的长判定线以 `rotary_chart_speed` 扫过按键
+    /// （见 `core::rotary`）。与其它谱面修改互斥，谱面文件不受影响，默认关闭。
+    pub rotary_chart: bool,
+    /// 「旋转式谱面」扫描角速度（度/秒）：正数逆时针、负数顺时针；判定线每转一圈是一轮按键。
+    pub rotary_chart_speed: f64,
+    /// 「旋转式谱面」圆半径（世界单位，`1` 是半个屏宽）。
+    pub rotary_chart_radius: f32,
+    /// 「旋转式谱面」是否让同一时刻的按键完全重叠：关掉时它们沿半径方向按层错开。
+    pub rotary_chart_overlap: bool,
+    /// 「旋转式谱面」沿半径方向的层间距（世界单位）：判定时刻太近的按键靠它错开。
+    pub rotary_chart_offset: f32,
+    /// 「旋转式谱面」的长按条身是否贴着圆周画成弧：关掉时是一条朝圆心方向伸出的直条。
+    pub rotary_chart_arc: bool,
+    /// 「扫线式谱面」：一条横贯屏幕的判定线沿纵向来回扫过按键 —— 判定线扫到某颗按键的纵坐标时正好是
+    /// 它的判定时刻；按键的横坐标取判定那一刻它落在屏幕上的位置（见 `core::sweep`）。与其它谱面修改互斥，
+    /// 谱面文件不受影响，默认关闭。
+    pub sweep_chart: bool,
+    /// 「扫线式谱面 · 双押提示方向」：按键皮肤是否跟着扫向走（往上扫的那一趟用单押版、掉头往下扫的
+    /// 那一趟用多押版，等于把「多押版皮肤」当扫向提示用）。关掉后与普通谱面一样，只看
+    /// `render_double_hint` 与按键自己的 `multiple_hint`。默认开启，保持开启前的样子。
+    pub sweep_chart_hint_direction: bool,
+    /// 「扫线式谱面」扫动速度（屏幕高度/秒）：越大扫得越快、屏幕上同时看到的按键越少；
+    /// `0` 等于判定线不动（所有按键都堆在起点上）。
+    pub sweep_chart_speed: f32,
+    /// 「扫线式谱面」安全区：折返处离上下屏幕边的距离（占屏幕高度的比例，`0.28` = 各留 28%）。
+    /// 两条界线会以半透明判定线的形式画在屏幕上。
+    pub sweep_chart_safe: f32,
+    /// 「扫线式谱面」浮现结束（＝可见范围）：判定前多少趟完全显现，占一趟扫动（判定线扫过整屏一次）的比例。
+    /// `0.4` = 一趟的四成（默认），`1` = 整整一趟，越小屏幕上同时看到的实心按键越少。
+    pub sweep_chart_window: f32,
+    /// 「扫线式谱面」浮现开始：判定前多少趟开始从全透明淡入（`0.5` = 半趟前；与上面那个值之差就是浮现时长）。
+    pub sweep_chart_fade: f32,
+    /// 「扫线式谱面」未轮到这一趟的按键（提前露出、属于另一个扫向的）的不透明度：
+    /// `1` = 与同一趟的按键一样（默认），`0.5` = 半透明，`0` = 完全看不见。
+    pub sweep_chart_early_alpha: f32,
     /// 「谱面修改 · 按键替换」：按 `chart_mod_replace_*` 四组映射把按键换成另一种键型，四种源键型
     /// 各自独立（换成长按时补一小截，见 `core::chart_mod`）。默认关闭。
     pub chart_mod_replace: bool,
@@ -834,7 +1065,21 @@ pub struct Config {
 
     pub max_particles: usize,
 
-    pub fade: f32,
+    /// 「上隐窗口」：判定前超过这么多**秒**的按键不画（`0` = 这一侧不裁剪）。
+    ///
+    /// 距离算在判定线的「来向一侧」：`above == false` 的判定线与它的按键会整体翻转，
+    /// 所以同一个窗口对上下两侧的判定线含义一致。透明度只看「还差多少秒判定」：按键在
+    /// 窗口边缘自己淡入淡出，与它离判定线多远、判定线在屏幕上哪个位置都无关；判定线在动、
+    /// 流速在变，淡化的时刻也不变。边界往里 20% 是渐隐带；长按条身跨过边界时按流速把秒
+    /// 换成局部纵坐标再截断。
+    pub fade_above: f32,
+    /// 「下隐窗口」：判定前不到这么多**秒**的按键不画（单位同 [`Config::fade_above`]；
+    /// `0` = 这一侧不裁剪）。判定之后算作比 0 秒还近，所以同样会被裁掉。
+    ///
+    /// 下隐裁的是「靠近判定线与越过判定线」的那一半，所以它和 `fade_above` 一起构成一条
+    /// 只在这个时间区间里可见的窗口；长按的条身跨过任一侧边界时只画剩下的那一段。
+    /// 边界往外 25% 是渐隐带（`0.8` 这个比例沿用旧版单值上/下隐的算法，见 `core::note::FadeWindow`）。
+    pub fade_below: f32,
     pub alpha_tint: bool, // note.alpha <=0.5 blue, note.alpha >0.5 red
 
     pub rotation_mode: bool,
@@ -898,6 +1143,13 @@ impl Default for Config {
             mp_address: "mp2.phira.cn:12345".to_owned(),
             mp_enabled: false,
             note_scale: 1.0,
+            note_uniform_scale: false,
+            hold_partial_cover: false,
+            negative_length_hold: false,
+            hold_particle_interval_ratio: 1.0,
+            line_length: 6.0,
+            background_dim: 0.1,
+            player_avatar: String::new(),
             offline_mode: false,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             fullscreen_mode: false,
@@ -907,11 +1159,21 @@ impl Default for Config {
             hit_fx_random_flip: false,
             hit_fx_random_flip_chance: 0.5,
             hit_fx_follow_rotation: false,
+            note_bounce: false,
+            note_bounce_amplitude: 0.05,
+            note_bounce_omega: 12.566,
+            note_bounce_phase: 0.,
+            note_bounce_absolute: false,
+            stutter_speed: false,
+            stutter_speed_interval: 0.2,
+            stutter_speed_freeze: 0.8,
+            reverse: false,
             player_name: "Guest".to_string(),
             player_rks: 15.,
             res_pack_path: None,
             sample_count: 1,
             low_resolution_mode: false,
+            render_scale: 1.0,
             show_acc: false,
             speed: 1.0,
             touch_debug: false,
@@ -920,15 +1182,33 @@ impl Default for Config {
             volume_bgm: 1.0,
             watermark: "".to_string(),
             notecolor: "".to_string(),
+            note_alpha: 1.0,
+            tap_alpha: 1.0,
+            hold_alpha: 1.0,
+            flick_alpha: 1.0,
+            drag_alpha: 1.0,
+            hold_body_alpha: 1.0,
+            hold_width_scale: 1.0,
+            note_split_stretch: true,
             rr_sp: false,
             rr_hit_fx_color: a.rr.hit_fx_color.clone(),
             rr_hit_fx_scale: a.rr.hit_fx_scale,
             rr_hit_fx_speed: a.rr.hit_fx_speed,
             hitcolor: "".to_string(),
+            hit_fx_scale: 1.0,
+            hit_fx_alpha: 1.0,
+            hit_fx_alpha_tap: 1.0,
+            hit_fx_alpha_drag: 1.0,
+            hit_fx_alpha_hold: 1.0,
+            hit_fx_alpha_flick: 1.0,
+            hit_fx_color_tap: "".to_string(),
+            hit_fx_color_drag: "".to_string(),
+            hit_fx_color_hold: "".to_string(),
+            hit_fx_color_flick: "".to_string(),
             linecolor: "".to_string(),
             roman: false,
             chinese: false,
-            combo: "RECALL".to_string(),
+            combo: "COMBO".to_string(),
             lvl: 1.,
             difficulty: "".to_string(),
             diff: "".to_string(),
@@ -940,7 +1220,14 @@ impl Default for Config {
 
             render_line: true,
             render_line_extra: true,
+            line_thickness_scale: 1.0,
+    line_alpha: 1.0,
+            hide_notes_on_negative_line_alpha: true,
             render_note: true,
+            noise_note: false,
+            noise_note_tint: false,
+            noise_line: false,
+            noise_line_tint: false,
             render_double_hint: true,
             render_pending_note: false,
             pending_note_color: [1., 0.18, 0.18],
@@ -951,6 +1238,11 @@ impl Default for Config {
             render_ui_score: true,
             render_ui_combo: true,
             render_ui_bar: true,
+            render_ui_milthm: false,
+            milthm_hit_fx_scale: 0.7,
+            milthm_hit_fx_range: 0.5,
+            milthm_hold_fx_interval: 0.04,
+            milthm_scatter_size: 1.4,
             flip_chart: false,
             flip_ui: false,
             mirror_angle: 0.,
@@ -1123,15 +1415,39 @@ impl Default for Config {
             block_area_color: hex_color("#E61A1A"),
             block_area_normal_color: hex_color("#E61A1A"),
             block_area_alpha: 0.25,
+            block_area_reveal: false,
+            block_area_reveal_cutouts: true,
+            block_area_reveal_outline: true,
+            block_area_reveal_alpha: 0.5,
+            block_area_swap_activation: false,
+            block_area_draw_on_top: false,
+            block_area_ignore_skin: false,
             block_area_density: 2.5,
             block_area_spark: true,
             block_area_noise_blotch: true,
             block_area_displace_strength: 0.15,
+            block_area_color_radius: 1.0,
+            block_area_fill_strength: 0.667,
             block_area_pixel_scale: 6.0,
     block_area_displace_speed: 1.5,
     block_area_noise_radius: 0.48,
     block_area_noise_smoothness: 1.0,
     block_area_edge_noise: 1.0,
+            block_area_edge_opacity: 0.8,
+            block_area_edge_color: Some([1., 0.33018857, 0.33018857]),
+            block_area_glow_intensity: 0.8,
+            block_area_glow_color: Some([1., 0.17924517, 0.17924517]),
+            block_area_shine_speed: 37.9,
+            block_area_shine_brightness: 0.12,
+            block_area_disabled_opacity: 0.4,
+            block_area_color_blur: 0.0,
+            block_area_noise_evo_speed: 0.03,
+            block_area_spark_color: Some([1., 0.28490567, 0.28490567]),
+            block_area_spark_opacity: 5.69,
+            block_area_spark_hue_shift: 0.2,
+            block_area_spark_displace: 2.39,
+            block_area_noise_tint: Some([1., 0., 0.]),
+            block_area_displace_blend: 0.411,
             direct_block_hollow: false,
             block_area_distort: true,
             render_judge_range: false,
@@ -1143,12 +1459,14 @@ impl Default for Config {
             judge_range_alpha: 0.1,
             judge_range_color: [1., 1., 1.],
             judge_range_noise_occlusion: true,
+            remember_chart_speed: false,
             preserve_framebuffer: false,
             render_extra: true,
             pure_config_chart: false,
             pure_config_chart_line_y: 0.1,
             pure_config_chart_speed: 2.8,
             pure_config_chart_side_lines: true,
+            rizline_phi_style: false,
             pure_config_chart_side_x: 0.05,
             pure_config_chart_angle: 45.,
             pure_config_chart_noise: true,
@@ -1163,6 +1481,19 @@ impl Default for Config {
             fixed_lane_interval: 0.2,
             fixed_lane_hold_length: true,
             fixed_lane_third: false,
+            rotary_chart: false,
+            rotary_chart_speed: 150.,
+            rotary_chart_radius: 0.35,
+            rotary_chart_overlap: true,
+            rotary_chart_offset: 0.06,
+            rotary_chart_arc: true,
+            sweep_chart: false,
+            sweep_chart_hint_direction: true,
+            sweep_chart_speed: 0.55,
+            sweep_chart_safe: 0.28,
+            sweep_chart_window: 0.4,
+            sweep_chart_fade: 0.5,
+            sweep_chart_early_alpha: 1.0,
             chart_mod_replace: false,
             chart_mod_replace_tap: "tap".to_owned(),
             chart_mod_replace_drag: "drag".to_owned(),
@@ -1194,7 +1525,8 @@ impl Default for Config {
 
             max_particles: 5000,
 
-            fade: 0.,
+            fade_above: 0.,
+            fade_below: 0.,
             alpha_tint: false,
 
             rotation_mode: false,
@@ -1236,9 +1568,25 @@ impl Config {
         self.has_mod(Mods::FULL_SCREEN_JUDGE)
     }
 
+    /// 严判（课题模式）：时间范围收成 `0.04 / 0.09 / 0.14` 再加半个帧时间。
+    #[inline]
+    pub fn strict_judge(&self) -> bool {
+        self.has_mod(Mods::STRICT_JUDGE)
+    }
+
     /// 「落点宽度」覆盖值：`None` = 跟随判定范围（按按键宽度算），`Some` = 用这个固定的半宽。
     #[inline]
     pub fn touch_sim_half(&self) -> Option<f64> {
         (self.touch_sim && self.touch_sim_width > 0.).then(|| self.touch_sim_width as f64)
+    }
+
+    /// 渲染分辨率倍率：低分辨率模式固定 0.5，否则取 `render_scale`（0.25~1.0，1 = 原样）。
+    #[inline]
+    pub fn render_scale_factor(&self) -> f32 {
+        if self.low_resolution_mode {
+            0.5
+        } else {
+            self.render_scale.clamp(0.25, 1.0)
+        }
     }
 }

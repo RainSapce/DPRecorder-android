@@ -224,6 +224,7 @@ mod tests {
             invert,
             active: true,
             ready: false,
+            ready_mix: 1.,
             before_enable: false,
             opacity: 1.,
             index: 0,

@@ -82,7 +82,7 @@ fun HomeScreen(onPlay: () -> Unit, onSettings: () -> Unit) {
             Spacer(Modifier.weight(0.6f))
 
             Text(
-                "基于 DPRecorder 1.2.8 · GPL-3.0",
+                "基于 DPRecorder 1.4.0 · GPL-3.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = Phi.TextCaption,
             )

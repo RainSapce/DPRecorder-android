@@ -291,7 +291,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
             }
 
             DprGroup("关于") {
-                InfoRow("项目", "DPRecorder Android 移植 (v1.2.8)")
+                InfoRow("项目", "DPRecorder Android 移植 (v1.4.0)")
                 InfoRow("作者", "DaogeMM")
                 InfoRow("上游", "github.com/DaogeMM/DPRecorder")
                 LinkRow("查看仓库") { openUrl("https://github.com/DaogeMM/DPRecorder") }

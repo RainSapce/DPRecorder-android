@@ -73,7 +73,7 @@ private const val UI_SCALE = 1.0f
  * DPR 桌面版「渲染」页的 Android 复刻。
  *
  * 版式对齐上游 `ConfigView.vue` / `App.vue`：
- *   顶栏（DPRecorder v1.2.8 · Render / Editor）
+ *   顶栏（DPRecorder v1.4.0 · Render / Editor）
  *   → 左侧一级导航（渲染 / 批量 / 任务）+ 锚点树（谱面信息 / 谱面）
  *   → 谱面信息横幅卡（标题 / 键·曲师·谱师·谱面 / 曲绘 / 路径）
  *   → 「渲染」组（预设配置 · 资源包 · 参数 · 音频 · 玩家 · 更多）
@@ -853,7 +853,7 @@ fun PlaceholderScreen(title: String, activeTab: String, message: String, onTab: 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Spacer(Modifier.width(10.dp))
-            Text("DPRecorder  v1.2.8", color = Phi.Text, fontSize = 12.sp)
+            Text("DPRecorder  v1.4.0", color = Phi.Text, fontSize = 12.sp)
             Spacer(Modifier.weight(1f))
             listOf("渲染", "批量", "任务", "设置").forEach { tab ->
                 Text(

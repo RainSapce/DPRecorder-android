@@ -21,8 +21,10 @@
 //! 只是逐帧覆写 uniform 把它降级成纯色。细节见 [`native`] 与 `blockArea/NATIVE_PORT.md`。
 
 mod layers;
-mod native;
-mod next;
+pub(super) mod native;
+pub(super) mod next;
+pub(super) mod reveal;
+pub(crate) mod skin;
 pub mod simple;
 
 pub use layers::{NoiseLayer, NoiseLayers};
@@ -439,6 +441,41 @@ impl BlockArea {
             group: index,
             slot: index,
         }
+    }
+
+    /// 「谱面倒放」：时间窗与几条事件轨道一起沿时间轴翻过来 —— 出现 / 消失、启用 / 停用成对
+    /// 对调，事件时刻取 `total - time` 后重新按升序排好（消费侧假定事件有序）。
+    pub fn reverse(&mut self, total: f64) {
+        let (appear, enable, disable, disappear) = (
+            self.appear_time,
+            self.enable_time,
+            self.disable_time,
+            self.disappear_time,
+        );
+        self.appear_time = total - disappear;
+        self.enable_time = total - disable;
+        self.disable_time = total - enable;
+        self.disappear_time = total - appear;
+        for events in [
+            &mut self.rotate_events,
+            &mut self.move_events,
+            &mut self.scale_events,
+        ] {
+            for event in events.iter_mut() {
+                event.time = total - event.time;
+            }
+            events.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
+
+    /// 这块噪域在 `t` 时刻该不该按**已生效**（实心那一趟）画。
+    ///
+    /// 平时就是 `enable..disable` 那一段；`swap`（「激活性对调」）把两段画法互换：
+    /// 原本生效的那段改用未生效的画法，前后两段反而按已生效画。噪域自己的出现 / 消失
+    ///（`appear` / `disappear`）不受影响，遮挡与显隐也只跟着这一趟走。
+    #[inline]
+    pub fn is_active(&self, t: f64, swap: bool) -> bool {
+        (self.phase(t) == BlockPhase::Active) != swap
     }
 
     pub fn phase(&self, t: f64) -> BlockPhase {
@@ -1042,7 +1079,7 @@ mod tests {
         let raw: RawBlockArea = serde_json::from_value(json).unwrap();
         let area = BlockArea::from_raw(raw, 0);
         assert_eq!(area.color, Some([0.2, 0.4, 0.8]));
-        let zone = crate::core::block_area::native::Zone::from_area(&area, 2.5, 16. / 9.).unwrap();
+        let zone = crate::core::block_area::native::Zone::from_area(&area, 2.5, 16. / 9., false).unwrap();
         assert_eq!(zone.color, Some([0.2, 0.4, 0.8]));
         assert!(zone.is_colored());
 
@@ -1054,7 +1091,7 @@ mod tests {
         let raw: RawBlockArea = serde_json::from_value(json).unwrap();
         let area = BlockArea::from_raw(raw, 0);
         assert_eq!(area.color, None);
-        let zone = crate::core::block_area::native::Zone::from_area(&area, 2.5, 16. / 9.).unwrap();
+        let zone = crate::core::block_area::native::Zone::from_area(&area, 2.5, 16. / 9., false).unwrap();
         assert!(!zone.is_colored());
     }
 

@@ -57,7 +57,7 @@ enum class Part(val label: String, val nav: List<String>, val home: String) {
 }
 
 /**
- * 标题栏：`DPRecorder v1.2.8` + `[Render | Editor]` 切换器。
+ * 标题栏：`DPRecorder v1.4.0` + `[Render | Editor]` 切换器。
  *
  * 版式取自桌面端 `App.vue` 的 `.phi-titlebar` / `.phi-parts`：切换器是**等宽两格**、
  * 中间一条 1px 分隔线、整体直角，紧挨着版本号。安卓没有窗口概念，所以右侧不画
@@ -80,7 +80,7 @@ fun DprTopBar(part: Part, onPart: (Part) -> Unit) {
         Box(Modifier.size(14.dp).background(Phi.Accent, RectangleShape))
         Spacer(Modifier.width(7.dp))
         Text("DPRecorder", color = Phi.Text, fontSize = 13.sp)
-        Text("  v1.2.8", color = Phi.TextCaption, fontSize = 10.sp)
+        Text("  v1.4.0", color = Phi.TextCaption, fontSize = 10.sp)
 
         Spacer(Modifier.width(12.dp))
         PartSwitcher(part, onPart)

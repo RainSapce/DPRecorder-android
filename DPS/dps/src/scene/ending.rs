@@ -293,6 +293,8 @@ impl Scene for EndingScene {
         let res = &self.result;
         cam.render_target = self.target;
         set_camera(&cam);
+        // 与加载界面同理：没开背景时整屏没人铺满，不清帧会把上一帧留在屏幕上（残影）。
+        clear_background(BLACK);
         if self.config.render_bg {
             draw_background(*self.background, self.config.render_bg_dim);
         }
@@ -496,7 +498,8 @@ impl Scene for EndingScene {
                     format!("{rks:.2}")
                 }
             } else {
-                "16.00".to_string()
+                // 没给 RKS（DPR 那边界面上留空）就画空串，不再拿一个编出来的数顶上
+                String::new()
             }
             ,
             sub.center().x,

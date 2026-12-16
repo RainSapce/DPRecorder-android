@@ -6,9 +6,11 @@ import { invoke } from '@tauri-apps/api/core';
  * 皮肤包与 Minecraft 材质都不再随程序分发：体积大、还牵扯各自的授权。用户把下载到的 zip 放进
  * 这个目录，程序按需读取；缺包时界面先拦一道，提示去哪儿下载。
  *
- * 文件名固定成这五个（`appendant.` 前缀把皮肤包与材质包排在一起）：
+ * 文件名固定成这几个（`appendant.` 前缀把皮肤包与材质包排在一起）：
  * `appendant.official.zip` / `appendant.old.zip` / `appendant.retri.zip` 是皮肤，
- * `appendant.lava.zip`（基岩 + 岩浆帧）与 `appendant.water.zip`（水面 + 受伤音效）是材质。
+ * `appendant.milthm.zip` 是 Milthm 皮肤（按键、打击特效与游玩界面素材：字体、进度条、暂停键），
+ * `appendant.lava.zip`（基岩 + 岩浆帧）、`appendant.water.zip`（水面 + 受伤音效）与
+ * `appendant.lavafall.zip`（岩浆帧 + 灼烧 / 受击音效）是材质。
  */
 
 export interface AppendantItem {
@@ -43,8 +45,10 @@ export const APPENDANT_FILES = [
   'appendant.official.zip',
   'appendant.old.zip',
   'appendant.retri.zip',
+  'appendant.milthm.zip',
   'appendant.lava.zip',
   'appendant.water.zip',
+  'appendant.lavafall.zip',
   'appendant.spas.zip',
   'appendant.qzk.zip',
   'appendant.rr.zip',
@@ -124,6 +128,23 @@ export function lavaPack(status: AppendantStatus): AppendantItem | undefined {
 /** 屏幕进水 / 受伤音效用的材质包（水面贴图 + 打击音效）。 */
 export function waterPack(status: AppendantStatus): AppendantItem | undefined {
   return appendantItem(status, 'appendant.water.zip');
+}
+
+/** 谱面进岩浆用的材质包（岩浆帧 + 灼烧 / 受击音效）。 */
+export function lavaFallPack(status: AppendantStatus): AppendantItem | undefined {
+  return appendantItem(status, 'appendant.lavafall.zip');
+}
+
+/**
+ * 「Milthm UI」要的素材：主字体、顶部进度条、暂停键，都放在 `appendant.milthm.zip` 里。
+ *
+ * 皮肤本体（按键、打击特效）与它们同包，见后端 `appendant::SKIN_FILES`。
+ */
+export const MILTHM_UI_FILES = ['milthm.ttf', 'milthm_pro.png', 'milthm_pause.png'] as const;
+
+/** Milthm 皮肤包（按键皮肤 + 「Milthm UI」的素材）。 */
+export function milthmPack(status: AppendantStatus): AppendantItem | undefined {
+  return appendantItem(status, 'appendant.milthm.zip');
 }
 
 /**

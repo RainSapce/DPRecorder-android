@@ -24,8 +24,8 @@ android {
         // 应用 exec 自己私有目录里的文件（W^X）。降到 28 才能把 ffmpeg 解到 filesDir
         // 直接执行。这个包是自用/侧载，不走 Play（Play 会要求 34+）。
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.2.8"
+        versionCode = 10400
+        versionName = "1.4.0"
 
         // 引擎侧现在是纯 Rust（视频走 MediaCodec、音频走 symphonia），没有预编译的
         // 第三方 .a 需要对齐 ABI，所以 64 位和 32 位都能出包。

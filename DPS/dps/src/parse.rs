@@ -9,6 +9,9 @@ pub use pec::parse_pec;
 mod pgr;
 pub use pgr::parse_phigros;
 
+mod rizline;
+pub use rizline::{parse_rizline, RizlineOptions};
+
 mod rpe;
 pub use rpe::{parse_rpe, RPE_HEIGHT, RPE_WIDTH, RPEChart};
 
@@ -38,7 +41,7 @@ pub(crate) fn process_lines(v: &mut [crate::core::JudgeLine]) {
 }
 
 #[rustfmt::skip]
-pub const RPE_TWEEN_MAP: [crate::core::TweenId; 30] = {
+pub const RPE_TWEEN_MAP: [crate::core::TweenId; 31] = {
     use crate::core::{easing_from as e, TweenMajor::*, TweenMinor::*};
     [
         2, 2, // linear
@@ -56,5 +59,7 @@ pub const RPE_TWEEN_MAP: [crate::core::TweenId; 30] = {
         e(Elastic, Out), e(Elastic, In),
         e(Bounce, Out), e(Bounce, In),
         e(Bounce, InOut), e(Elastic, InOut),
+        // 30 是本程序扩展：RPE 的 30 个编号里没有 Quint 的 InOut，Rizline 的 InOutQuint 要它
+        e(Quint, InOut),
     ]
 };

@@ -221,6 +221,7 @@ fn side_line(x: f32, rotation: f32, notes: Vec<Note>, end_time: f64, speed: f64)
         rotate_with_parent: false,
         z_index: 0,
         show_below: true,
+        length: None,
         attach_ui: None,
         cache,
         anchor: [0.5, 0.5],
@@ -265,7 +266,9 @@ pub(crate) fn height_at(time: f64, speed: f64) -> f64 {
 fn in_noise(noise: &Noise, time: f64, x: f32, y: f32, aspect: f32) -> bool {
     // 「纯配置谱面」只处理原生百分比噪域，rpe-next 噪域（第二个参数）这里不参与，
     // 所以 `single_inversion` 传 false（没有 rpe-next 噪域可判）。
-    !noise.areas.is_empty() && crate::core::block_touch_blocked(noise.areas, &[], Vector::new(x, y), time, aspect, false)
+    // 「激活性对调」也不参与：这一步在谱面转换时就烘成了，渲染阶段再换时间对不上。
+    !noise.areas.is_empty()
+        && crate::core::block_touch_blocked(noise.areas, &[], Vector::new(x, y), time, aspect, false, false)
 }
 
 /// 一条判定线在任意时刻的取值器：按「按键自己的时刻」求判定线的横向位移、旋转与缩放。

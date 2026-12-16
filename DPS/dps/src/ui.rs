@@ -5,7 +5,7 @@ mod chart_info;
 pub use chart_info::*;
 
 mod dialog;
-pub use dialog::Dialog;
+pub use dialog::{window, Dialog};
 
 mod scroll;
 pub use scroll::Scroll;
@@ -258,11 +258,16 @@ impl DRectButton {
     pub fn build(&mut self, ui: &mut Ui, t: f32, r: Rect) -> (Rect, Path) {
         let r = r.feather((1. - self.progress(t)) * self.delta);
         self.inner.set(ui, r);
-        (r, r.rounded(self.config.radius))
+        (r, r.rounded(0.))
     }
 
     pub fn invalidate(&mut self) {
         self.inner.rect = Rect::default();
+    }
+
+    /// 上一帧画出来的可点区域（`render_*` 时更新，`invalidate` 之后是空矩形）。
+    pub fn rect(&self) -> Rect {
+        self.inner.rect
     }
 
     pub fn render_shadow<T: IntoShading>(&mut self, ui: &mut Ui, r: Rect, t: f32, alpha: f32, shading: impl FnOnce(Rect) -> T) -> (Rect, Path) {
@@ -274,7 +279,7 @@ impl DRectButton {
             &ShadowConfig {
                 elevation: self.config.elevation * p,
                 base: self.config.base * alpha,
-                radius: self.config.radius,
+                radius: 0.,
                 ..self.config
             },
         );
@@ -305,6 +310,23 @@ impl DRectButton {
             .size(size * (1. - (1. - r.h / oh).powf(1.3)))
             .max_width(r.w)
             .color(theme::with_alpha(if chosen { theme::ACCENT } else { theme::TEXT_SECONDARY }, alpha))
+            .draw();
+        (r, path)
+    }
+
+    /// 纯文字按钮：DPR 弹窗底部的操作排就是这么画的（无底色、无描边）。
+    ///
+    /// 只画文字，可点区域仍是 `r`；字号按按压时缩过的 `r.h` 跟着缩。
+    pub fn render_plain<'a>(&mut self, ui: &mut Ui, r: Rect, t: f32, alpha: f32, text: impl Into<Cow<'a, str>>, size: f32) -> (Rect, Path) {
+        let oh = r.h;
+        let (r, path) = self.build(ui, t, r);
+        ui.text(text)
+            .pos(r.center().x, r.center().y)
+            .anchor(0.5, 0.5)
+            .no_baseline()
+            .size(size * r.h / oh)
+            .max_width(r.w)
+            .color(theme::with_alpha(theme::TEXT, alpha))
             .draw();
         (r, path)
     }
@@ -442,7 +464,6 @@ pub struct Slider {
 
     touch: Option<(u64, f32, bool)>,
     rect: Rect,
-    pos: f32,
 }
 
 impl Slider {
@@ -455,11 +476,22 @@ impl Slider {
 
             touch: None,
             rect: Rect::default(),
-            pos: f32::INFINITY,
         }
     }
 
+    /// 轨道上某个 x 对应的取值。
+    fn value_at(rect: Rect, range: &Range<f32>, step: f32, x: f32) -> f32 {
+        let p = (x - rect.x) / rect.w.max(f32::EPSILON);
+        let p = p.clamp(0., 1.);
+        let p = range.start + (range.end - range.start) * p;
+        let val = (p / step).round() * step;
+        round_to_step(val, step)
+    }
+
     pub fn touch(&mut self, touch: &Touch, _t: f32, dst: &mut f32) -> Option<bool> {
+        let rect = self.rect;
+        let range = self.range.clone();
+        let step = self.step;
         if let Some((id, start_pos, unlocked)) = &mut self.touch {
             if touch.id == *id {
                 match touch.phase {
@@ -468,11 +500,7 @@ impl Slider {
                             *unlocked = true;
                         }
                         if *unlocked {
-                            let p = (touch.position.x - self.rect.x) / self.rect.w;
-                            let p = p.clamp(0., 1.);
-                            let p = self.range.start + (self.range.end - self.range.start) * p;
-                            let val = (p / self.step).round() * self.step;
-                            *dst = round_to_step(val, self.step);
+                            *dst = Self::value_at(rect, &range, step, touch.position.x);
                             return Some(true);
                         }
                     }
@@ -483,10 +511,13 @@ impl Slider {
                 return Some(false);
             }
         } else if touch.phase == TouchPhase::Started {
-            let pos = (self.pos, self.rect.center().y);
-            if (touch.position.x - pos.0).hypot(touch.position.y - pos.1) <= 0.03 {
-                self.touch = Some((touch.id, touch.position.x, false));
-                return Some(false);
+            // 轨道只有 0.005 高、滑块只有 0.016 宽，手机上按准滑块的命中区太小，几乎抓不住。
+            // 整条轨道（上下各放宽 0.032，仍在行高 0.078 以内）都算命中，按在哪就跳到哪；
+            // 松手前继续拖动就按手指的 x 走，和抓住滑块的效果一样。
+            if rect.w > 0. && rect.feather(0.032).contains(touch.position) {
+                *dst = Self::value_at(rect, &range, step, touch.position.x);
+                self.touch = Some((touch.id, touch.position.x, true));
+                return Some(true);
             }
         }
         None
@@ -507,7 +538,6 @@ impl Slider {
         let p = ((p - self.range.start) / (self.range.end - self.range.start)).clamp(0., 1.);
         let pos = track.x + track.w * p;
         self.rect = ui.rect_to_global(track);
-        self.pos = ui.to_global((pos, cy)).0;
         // 没拉过的那段不填色（DPR 的滑条轨道是透明的），只画出已拉过的一段。
         ui.fill_rect(Rect::new(track.x, track.y, track.w * p, track.h), theme::with_alpha(theme::TRACK_FILL, c.a));
         let s = 0.016;
@@ -623,7 +653,7 @@ impl<'a> Ui<'a> {
 
     pub fn ensure_touches(&mut self) -> &mut Vec<Touch> {
         if self.touches.is_none() {
-            self.touches = Some(Judge::get_touches(1.0, false));
+            self.touches = Some(Judge::get_touches(1.0, 1.0));
         }
         self.touches.as_mut().unwrap()
     }
@@ -695,30 +725,31 @@ impl<'a> Ui<'a> {
         self.emit_lyon(tex);
     }
 
-    /// 画一块 DPR 风格的面板：`SURFACE_1` 底、1 px `BORDER_2` 边框、圆角。
+    /// 画一块 DPR 风格的面板：`SURFACE_1` 底、1 px `BORDER_2` 边框、直角。
     ///
     /// 返回路径，调用方要在面板上再画东西（列表项、分隔线）时直接用。
-    pub fn panel(&mut self, r: Rect, radius: f32, alpha: f32) -> Path {
-        let path = r.rounded(radius);
+    /// `radius` 只为兼容旧调用点保留，界面不再有圆角。
+    pub fn panel(&mut self, r: Rect, _radius: f32, alpha: f32) -> Path {
+        let path = r.rounded(0.);
         self.fill_path(&path, theme::with_alpha(theme::SURFACE_1, alpha));
-        self.border(r, radius, alpha);
+        self.border(r, 0., alpha);
         path
     }
 
-    /// 给一块圆角矩形画 1 px 边框。
+    /// 给一块矩形画 1 px 边框。
     ///
-    /// 边框用「外圈减内圈」两道路径填充，不走描边：lyon 的描边在闭合的圆角矩形路径上
+    /// 边框用「外圈减内圈」两道路径填充，不走描边：lyon 的描边在闭合路径上
     /// 会往画面外拉出贯穿整屏的退化线段，填充没有这个问题。
-    pub fn border(&mut self, r: Rect, radius: f32, alpha: f32) {
-        self.outline(r, radius, theme::HAIRLINE, theme::with_alpha(theme::BORDER_2, alpha));
+    pub fn border(&mut self, r: Rect, _radius: f32, alpha: f32) {
+        self.outline(r, 0., theme::HAIRLINE, theme::with_alpha(theme::BORDER_2, alpha));
     }
 
-    /// 同 [`Ui::border`]，但线宽与颜色由调用方给。
-    pub fn outline(&mut self, r: Rect, radius: f32, w: f32, color: Color) {
+    /// 同 [`Ui::border`]，但线宽与颜色由调用方给。`radius` 同上，只为兼容旧调用点。
+    pub fn outline(&mut self, r: Rect, _radius: f32, w: f32, color: Color) {
         let inner = r.feather(-w);
         let mut builder = Path::builder();
-        builder.add_rounded_rectangle(&r.to_euclid(), &BorderRadii::new(radius), Winding::Positive);
-        builder.add_rounded_rectangle(&inner.to_euclid(), &BorderRadii::new((radius - w).max(0.)), Winding::Negative);
+        builder.add_rounded_rectangle(&r.to_euclid(), &BorderRadii::new(0.), Winding::Positive);
+        builder.add_rounded_rectangle(&inner.to_euclid(), &BorderRadii::new(0.), Winding::Negative);
         self.fill_path(&builder.build(), color);
     }
 
@@ -1013,9 +1044,11 @@ impl<'a> Ui<'a> {
             let r = Rect::new(0., cy - s, len, s * 2.);
             let p = (*value - range.start) / (range.end - range.start);
             let p = p.clamp(0., 1.);
-            self.fill_path(&r.rounded(s), theme::SURFACE_2);
-            self.fill_path(&Rect::new(r.x, r.y, len * p, r.h).rounded(s), self.accent());
-            self.fill_circle(len * p, cy, 0.015, theme::TEXT);
+            self.fill_rect(r, theme::SURFACE_2);
+            self.fill_rect(Rect::new(r.x, r.y, len * p, r.h), self.accent());
+            // 滑条钮也是方块：界面不用圆角，圆形元素一并改方。
+            let knob = 0.015;
+            self.fill_rect(Rect::new(len * p - knob, cy - knob, knob * 2., knob * 2.), theme::TEXT);
             let r = r.feather(0.015 - s);
             let r = self.rect_to_global(r);
             self.ensure_touches();
@@ -1039,7 +1072,7 @@ impl<'a> Ui<'a> {
             let s = 0.025;
             let mut x = len + 0.02;
             let r = Rect::new(x, cy - s, s * 2., s * 2.);
-            self.fill_path(&r.rounded(0.008), self.background());
+            self.fill_rect(r, self.background());
             self.text("-")
                 .pos(r.center().x, r.center().y)
                 .anchor(0.5, 0.5)
@@ -1052,7 +1085,7 @@ impl<'a> Ui<'a> {
             }
             x += s * 2. + 0.01;
             let r = Rect::new(x, cy - s, s * 2., s * 2.);
-            self.fill_path(&r.rounded(0.008), self.background());
+            self.fill_rect(r, self.background());
             self.text("+")
                 .pos(r.center().x, r.center().y)
                 .anchor(0.5, 0.5)
@@ -1086,20 +1119,21 @@ impl<'a> Ui<'a> {
         (width, sh)
     }
 
+    /// 头像：方形框（界面不用圆角，圆形元素一并改方），贴图按 `CropCenter` 铺满。
     pub fn avatar(&mut self, cx: f32, cy: f32, r: f32, c: Color, t: f32, avatar: Result<Option<SafeTexture>, SafeTexture>) -> Rect {
+        let rect = Rect::new(cx - r, cy - r, r * 2., r * 2.);
         rounded_rect_shadow(
             self,
-            Rect::new(cx - r, cy - r, r * 2., r * 2.),
+            rect,
             &ShadowConfig {
-                radius: r,
+                radius: 0.,
                 base: c.a,
                 ..Default::default()
             },
         );
-        let rect = Rect::new(cx - r, cy - r, r * 2., r * 2.);
         match avatar {
             Ok(Some(avatar)) => {
-                self.fill_circle(cx, cy, r, (*avatar, rect, ScaleType::CropCenter, c));
+                self.fill_rect(rect, (*avatar, rect, ScaleType::CropCenter, c));
             }
             Ok(None) => {
                 self.loading(
@@ -1115,24 +1149,52 @@ impl<'a> Ui<'a> {
                 );
             }
             Err(icon) => {
-                self.fill_circle(cx, cy, r, semi_black(c.a * 0.2));
-                self.fill_circle(cx, cy, r, (*icon, rect.feather(-0.025), ScaleType::CropCenter, c));
+                self.fill_rect(rect, semi_black(c.a * 0.2));
+                self.fill_rect(rect, (*icon, rect.feather(-0.025), ScaleType::CropCenter, c));
             }
         }
-        self.stroke_circle(cx, cy, r, 0.004, c);
+        self.outline(rect, 0., 0.004, c);
         rect
     }
 
+    /// 转圈的路径：沿方框周长走，`start` / `len` 仍是「绕一圈的弧度」，
+    /// 换算成周长比例后取样成折线，方框因此不会出现圆角。
     pub fn loading_path(start: f32, len: f32, r: f32) -> Path {
-        use lyon::math::{point, vector, Angle};
+        use lyon::math::point;
+        use std::f32::consts::TAU;
+
+        let per = r * 8.;
+        let a = start / TAU * per;
+        let l = len / TAU * per;
+        let steps = ((l.abs() / per) * 96.).ceil().clamp(2., 96.) as usize;
         let mut path = Path::svg_builder();
-        let pt = |a: f32| {
-            let (sin, cos) = a.sin_cos();
-            point(sin * r, cos * r)
-        };
-        path.move_to(pt(-start));
-        path.arc(point(0., 0.), vector(r, r), Angle::radians(len), Angle::radians(0.));
+        for i in 0..=steps {
+            let (x, y) = Self::square_point(a + l * (i as f32 / steps as f32), r);
+            if i == 0 {
+                path.move_to(point(x, y));
+            } else {
+                path.line_to(point(x, y));
+            }
+        }
         path.build()
+    }
+
+    /// 方框周长上距左上角 `d` 处的点（顺时针：上 → 右 → 下 → 左）。
+    fn square_point(d: f32, r: f32) -> (f32, f32) {
+        let side = r * 2.;
+        let mut d = d % (side * 4.);
+        if d < 0. {
+            d += side * 4.;
+        }
+        if d < side {
+            (d - r, -r)
+        } else if d < side * 2. {
+            (r, d - side - r)
+        } else if d < side * 3. {
+            (r - (d - side * 2.), r)
+        } else {
+            (-r, r - (d - side * 3.))
+        }
     }
 
     const LOADING_SCALE: f32 = 0.74;

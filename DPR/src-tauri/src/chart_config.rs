@@ -65,9 +65,15 @@ const ALLOWED: &[(&str, Kind)] = &[
     ("renderBgDim", Kind::Bool),
     ("renderLine", Kind::Bool),
     ("renderLineExtra", Kind::Bool),
+    ("hideNotesOnNegativeLineAlpha", Kind::Bool),
     ("renderNote", Kind::Bool),
     ("renderDoubleHint", Kind::Bool),
     ("renderPendingNote", Kind::Bool),
+    // 拉伸按键优化：转谱产物自带这一条，保证换到渲染页也按拆片画
+    ("noteSplitStretch", Kind::Bool),
+    // 转谱产物自带的按键透明度：黄键压到 0.6、黄键打击特效压到 0.3（见 `dpe/pjsk.rs`）
+    ("dragAlpha", Kind::Number),
+    ("hitFxAlphaDrag", Kind::Number),
     ("renderUiPause", Kind::Bool),
     ("renderUiName", Kind::Bool),
     ("renderUiLevel", Kind::Bool),
@@ -109,6 +115,21 @@ const ALLOWED: &[(&str, Kind)] = &[
     ("pureConfigChartNoiseWidth", Kind::Number),
     ("pureConfigChartNoiseTime", Kind::Number),
     ("pureConfigChartNoiseDelay", Kind::Number),
+    // 「旋转式谱面」「扫线式谱面」同样是单独一类：生成时把开关与参数一起写进包里，
+    // 导入 / 预览时再合并回工作配置，修改才跟着谱面走。
+    ("rotaryChart", Kind::Bool),
+    ("rotaryChartSpeed", Kind::Number),
+    ("rotaryChartRadius", Kind::Number),
+    ("rotaryChartOverlap", Kind::Bool),
+    ("rotaryChartOffset", Kind::Number),
+    ("rotaryChartArc", Kind::Bool),
+    ("sweepChart", Kind::Bool),
+    ("sweepChartSpeed", Kind::Number),
+    ("sweepChartSafe", Kind::Number),
+    ("sweepChartWindow", Kind::Number),
+    ("sweepChartFade", Kind::Number),
+    ("sweepChartEarlyAlpha", Kind::Number),
+    ("sweepChartHintDirection", Kind::Bool),
     ("fixedLaneChart", Kind::Bool),
     ("fixedLaneGap", Kind::Number),
     ("fixedLaneSpeed", Kind::Number),
@@ -200,6 +221,50 @@ pub async fn read(path: &Path) -> Result<Option<Map<String, Value>>> {
         out.insert(key, converted);
     }
     Ok(Some(out))
+}
+
+/// 把谱面自带的这几项换成**引擎**（`dps::config::Config`）口径，只留下被谱面改动过的键。
+///
+/// 网页播放器（编辑窗口的预览）里跑的就是引擎，它只认引擎自己的配置：这里的键是 DPR 的
+/// 写法 —— 颜色是 `#RRGGBB`、`offset` / `resolution` 这类只进 `info` 或成片参数的键也在
+/// 表里，原样塞过去一半会被忽略、一半类型不对。所以借 [`crate::render::RenderConfig`] 转
+/// 一次，再与「同一份配置不带谱面覆盖」做差：差值才交给播放页，它自己那份预览配置
+/// （关掉界面元素、调低音量）不会被谱面配置打回默认值。
+pub fn engine_overrides(forced: Map<String, Value>) -> Map<String, Value> {
+    let base = crate::render::RenderConfig::default();
+    let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(&base) else {
+        return Map::new();
+    };
+    // 逐个键试：谱面里可能写着渲染配置不认的值（老版本留下的键、类型对不上），
+    // 那一条丢掉就行，不能让整份谱面配置作废。
+    for (key, value) in forced {
+        merged.insert(key.clone(), value);
+        let trial = serde_json::Value::Object(merged.clone());
+        if serde_json::from_value::<crate::render::RenderConfig>(trial).is_err() {
+            merged.remove(&key);
+            warn!("[配置] 谱面里的 {key} 渲染配置不认，已忽略");
+        }
+    }
+    let Ok(patched) =
+        serde_json::from_value::<crate::render::RenderConfig>(serde_json::Value::Object(merged))
+    else {
+        return Map::new();
+    };
+    let (Ok(base_engine), Ok(patched_engine)) = (
+        serde_json::to_value(base.to_config()),
+        serde_json::to_value(patched.to_config()),
+    ) else {
+        return Map::new();
+    };
+    let (serde_json::Value::Object(base_engine), serde_json::Value::Object(patched_engine)) =
+        (base_engine, patched_engine)
+    else {
+        return Map::new();
+    };
+    patched_engine
+        .into_iter()
+        .filter(|(key, value)| base_engine.get(key) != Some(value))
+        .collect()
 }
 
 /// 把一份配置写进新的 `.pez`：原包的条目照抄，`config.toml` 换成 `entries`。
@@ -330,6 +395,20 @@ fn wrong_type(key: &str, value: &Value) -> Option<toml::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 拉伸按键优化必须在白名单里：PJSK 转谱产物靠它随谱面打开。
+    #[test]
+    fn note_split_stretch_is_allowed() {
+        assert!(ALLOWED.iter().any(|(name, _)| *name == "noteSplitStretch"));
+    }
+
+    /// 黄键的按键透明度与打击特效透明度也要放行：转谱产物把它们写在自己的 `config.toml` 里。
+    #[test]
+    fn pjsk_chart_alpha_is_allowed() {
+        for key in ["dragAlpha", "hitFxAlphaDrag"] {
+            assert!(ALLOWED.iter().any(|(name, _)| *name == key), "{key}");
+        }
+    }
 
     /// 放行的键照收、类型不对的键与不在白名单的键跳过；没有这个文件时返回 `None`。
     #[test]

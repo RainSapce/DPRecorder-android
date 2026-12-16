@@ -159,12 +159,17 @@ pub fn logs_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 打开这次运行的日志文件：**按天一份**（`logs/dpr-YYYY-MM-DD.log`），追加写。
+/// 打开这次运行的日志文件：**每次启动一份**（`logs/YYYY-MM-DD_HH-MM-SS_setup.log`）。
 ///
+/// 文件名里带时间与用途，翻日志时不用先猜「今天是哪一份、里面混了几次运行」；
 /// 同一个进程只做一次，返回文件路径。失败（目录不可写、文件被占住）不致命 ——
 /// 那就只打终端，程序照常跑。
 pub fn init_log_file() -> Result<PathBuf> {
-    Ok(dps::log::init_log_file(&logs_dir()?, "dpr")?)
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    Ok(dps::log::init_log_file_named(
+        &logs_dir()?,
+        &format!("{stamp}_setup.log"),
+    )?)
 }
 
 /// 往日志文件里追加一行（没初始化成功就什么也不做）。
@@ -265,6 +270,9 @@ pub const DPE_NOISE_DIR: &str = "noisePlayer";
 
 /// 谱面修改的产物目录：`<dpe>/modify`。
 pub const DPE_MODIFY_DIR: &str = "modify";
+
+/// 分数计算器的产物目录：`<dpe>/score`。
+pub const DPE_SCORE_DIR: &str = "score";
 
 /// 编辑窗口的工作目录：`<dpe>/editor`。
 ///
@@ -892,6 +900,66 @@ impl Default for AppConfig {
             high_performance: false,
         }
     }
+}
+
+/// 主窗口上次的尺寸（逻辑像素）与是否最大化。
+///
+/// 单独存 `config/window.toml`，不放进 `AppConfig`：窗口几何状态不是设置页里的选项，
+/// 前端整份回写 `AppConfig` 时也不会把它覆盖掉。
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct WindowState {
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        // 第一次打开（或记录损坏）用未全屏的小窗口。
+        Self {
+            width: 1280,
+            height: 720,
+            maximized: false,
+        }
+    }
+}
+
+impl WindowState {
+    /// 尺寸夹进能看得到的范围：换过屏、手改过文件时，不至于开出一个看不见的窗口。
+    fn sanitized(self) -> Self {
+        Self {
+            width: self.width.clamp(640, 16384),
+            height: self.height.clamp(360, 16384),
+            maximized: self.maximized,
+        }
+    }
+}
+
+fn window_state_file() -> Result<PathBuf> {
+    Ok(CONFIG_DIR
+        .get()
+        .context("CONFIG_DIR is not initialized")?
+        .join("window.toml"))
+}
+
+/// 读上次的窗口状态；文件不存在、读不了或内容不合法时退回默认小窗口。
+pub fn read_window_state() -> WindowState {
+    let Ok(file) = window_state_file() else {
+        return WindowState::default();
+    };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return WindowState::default();
+    };
+    toml::from_str::<WindowState>(&text)
+        .map(WindowState::sanitized)
+        .unwrap_or_default()
+}
+
+pub fn save_window_state(state: WindowState) -> Result<()> {
+    let file = window_state_file()?;
+    std::fs::write(file, toml::to_string(&state.sanitized())?)?;
+    Ok(())
 }
 
 pub fn get_config_file() -> Result<PathBuf> {
