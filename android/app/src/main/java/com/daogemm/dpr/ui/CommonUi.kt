@@ -186,7 +186,8 @@ fun DprScaffold(
     part: Part,
     activeTab: String,
     onTab: (String) -> Unit,
-    onPart: (Part) -> Unit = {},
+    /** 顶部 Render/Editor 切换。留空时回落到 `onTab(part.home)`，避免各页漏传导致点不动。 */
+    onPart: ((Part) -> Unit)? = null,
     hero: DprNavLeaf? = null,
     groups: List<DprNavGroup> = emptyList(),
     activeAnchor: String? = null,
@@ -209,7 +210,7 @@ fun DprScaffold(
         var collapsedOverride by remember { mutableStateOf<Boolean?>(null) }
         val collapsed = collapsedOverride ?: compact
         Column(Modifier.fillMaxSize()) {
-            DprTopBar(part = part, onPart = onPart)
+            DprTopBar(part = part, onPart = onPart ?: { target -> onTab(target.home) })
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 DprSidebar(
                     part = part,
