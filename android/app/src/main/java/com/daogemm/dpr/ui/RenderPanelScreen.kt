@@ -116,6 +116,9 @@ fun RenderPanelScreen(
         RenderConfigData.set("info.illustrator", e.illustrator)
         RenderConfigData.set("difficulty", chartLevelText(e))
         e.level.toDoubleOrNull()?.let { RenderConfigData.set("lvl", it) }
+        // FieldControl 用 remember(field.key) 只在首次组合读一次值；这里刚把谱面元数据
+        // set 进去，必须 bump revision 让表单的 key(revision) 重建，否则字段保持空白。
+        configRevision++
     }
 
     val renderSections = remember {
@@ -202,7 +205,9 @@ fun RenderPanelScreen(
             ) {
                 ChartHero(entry = chartEntry, onPick = onPickChart)
                 if (chartEntry != null) {
-                    ChartInfoForm()
+                    // revision 变化时重建表单，让 FieldControl 的 remember 重新读回
+                    // LaunchedEffect 刚写入的谱面元数据（否则曲名/曲师等一直是空的）。
+                    key(configRevision) { ChartInfoForm() }
                 }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
             }
