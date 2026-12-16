@@ -9,7 +9,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -523,33 +522,25 @@ private fun RenderSection(
             Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
         if (open) {
-            Row(
+            // 导引竖线：位于 section 左缘 9 dp，贯穿整个 body。用 drawBehind 按实际高度画，
+            // 不用 IntrinsicSize —— 里面的 DprConfigGrid 用了 BoxWithConstraints（SubcomposeLayout），
+            // 固有测量会抛 "SubcomposeLayout does not support intrinsic measurements"。
+            Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
+                    .padding(start = 9.dp)
+                    .drawBehind {
+                        val x = 0.5.dp.toPx()
+                        drawLine(
+                            color = Phi.Border2,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    }
+                    .padding(start = 10.dp, top = 4.dp, end = 8.dp, bottom = 16.dp),
             ) {
-                // 导引竖线：位于 section 左缘 9 dp，贯穿整个 body
-                Box(
-                    Modifier
-                        .width(19.dp)
-                        .fillMaxHeight()
-                        .drawBehind {
-                            val x = 9.dp.toPx()
-                            drawLine(
-                                color = Phi.Border2,
-                                start = Offset(x, 0f),
-                                end = Offset(x, size.height),
-                                strokeWidth = 1.dp.toPx(),
-                            )
-                        },
-                )
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .padding(top = 4.dp, bottom = 16.dp, end = 8.dp),
-                ) {
-                    FieldGrid(section.fields)
-                }
+                FieldGrid(section.fields)
             }
         }
     }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -630,15 +630,25 @@ fun DprGroup(
             Spacer(Modifier.width(12.dp))
         }
         if (open) {
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(start = 3.dp),
-            ) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border3))
-                Column(Modifier.weight(1f).padding(start = 11.dp), content = content)
-            }
+                    .padding(start = 3.dp)
+                    .drawBehind {
+                        // 组体左缘导引线：3 dp 外缩进 + 1 px 线 + 11 dp 内缩进 = 内容起点 15 dp。
+                        // 用 drawBehind 按实际高度画线，不用 IntrinsicSize（子内容里可能有
+                        // BoxWithConstraints 等 SubcomposeLayout，固有测量会直接崩）。
+                        val x = 0.5.dp.toPx()
+                        drawLine(
+                            color = Phi.Border3,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    }
+                    .padding(start = 12.dp),
+                content = content,
+            )
         }
     }
 }
