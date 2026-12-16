@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "dps-android"
-version = "1.2.8"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "dps",
