@@ -117,17 +117,17 @@ fun PhiDialog(
                     title,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 12.dp),
+                        .padding(start = 26.dp, end = 26.dp, top = 20.dp, bottom = 8.dp),
                     color = Phi.Text,
-                    fontSize = 19.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Normal,
-                    lineHeight = 25.sp,
+                    lineHeight = 31.sp,
                     textAlign = TextAlign.Center,
                 )
-                Column(Modifier.padding(horizontal = 24.dp), content = content)
+                Column(Modifier.padding(horizontal = 22.dp), content = content)
                 Spacer(Modifier.height(12.dp))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                     content = actions,
@@ -157,9 +157,9 @@ fun PhiDialogButton(
     ) {
         Text(
             text,
-            color = if (primary) Phi.Accent else Phi.Text,
+            color = Phi.Text,
             fontSize = 14.sp,
-            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
         )
     }
 }

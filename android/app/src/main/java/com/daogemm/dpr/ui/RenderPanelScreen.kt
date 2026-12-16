@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,11 +20,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -41,8 +46,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,16 +60,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 「渲染」页 —— 版式对齐桌面端 `ConfigView.vue` / `App.vue`，手机窄屏按 DPSSimulator
- * 的设置列表方式排成单列，宽屏恢复桌面端的三列网格。
+ * 「渲染」页 —— 桌面端 `RenderView.vue` + `ConfigView.vue` 的 1:1 复刻：
  *
- *  顶栏（DPRecorder v1.4.0 · Render / Editor）
- *   → 窄屏：底栏导航 + 抽屉里的「渲染 / 批量 / 任务 / 设置」与锚点树
- *     宽屏：左侧常驻栏（同 DPSSimulator 的 rail）+ 右侧内容 + 锚点树
- *   → 谱面信息横幅（曲绘模糊底 + 两层遮罩，原样照 `ChartHero.vue`）
- *   → 「渲染」组（预设配置 · 资源包 · 参数 · 音频 · 玩家 · 更多）
- *   → 「谱面」组（元素 · 界面 · 按键 · 判定线 · 噪域 · 谱面修改 · 更多）
- *   → 贴底操作条（调整延时 / 预览 / 渲染）
+ *  顶栏（40 dp：DPRecorder v1.4.0 · [Render|Editor]）
+ *   → 左栏（280 dp，可折叠为 56 dp）：一级导航 + 锚点树（谱面信息 / 渲染组 / 谱面组）
+ *   → 内容区（`#151517` 底、24 dp 内边距、滚动联动高亮）：
+ *       · 谱面信息横幅（ChartHero：168 dp 高、曲绘 300×158、模糊底 0.55 + 两层遮罩）
+ *       · 谱面信息表单（曲名/曲师/谱师/画师 2 栏；谱面文件…总分 3 栏；简介/Tip 整行）
+ *       · 「渲染」组（预设配置 · 资源包 · 参数 · 音频）
+ *       · 「谱面」组（元素 · 界面 · 玩家 · 按键 · 判定线 · 噪域 · 谱面修改 · 更多）
+ *   → 贴底操作条（调整延时 … 游玩 / 预览 / 渲染，强调色实心）
  */
 @Composable
 fun RenderPanelScreen(
@@ -80,20 +86,66 @@ fun RenderPanelScreen(
 ) {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val offsets = remember { mutableStateMapOf<String, Int>() }
-    val collapsed = remember { mutableStateMapOf<String, Boolean>() }
+    val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
 
     fun jump(id: String) {
-        scope.launch { scroll.animateScrollTo((offsets[id] ?: 0).coerceAtLeast(0)) }
+        val top = (offsets[id] ?: 0) - with(density) { 8.dp.roundToPx() }
+        scope.launch { scroll.animateScrollTo(top.coerceAtLeast(0)) }
     }
 
-    val anchors = remember {
+    // 载入谱面时把谱面信息表单同步成它的元数据（桌面端 chartInfo 同义）
+    LaunchedEffect(chartEntry?.path) {
+        val e = chartEntry ?: return@LaunchedEffect
+        RenderConfigData.set("info.name", e.name)
+        RenderConfigData.set("info.composer", e.composer)
+        RenderConfigData.set("info.charter", e.charter)
+        RenderConfigData.set("info.illustrator", e.illustrator)
+        RenderConfigData.set("difficulty", chartLevelText(e))
+        e.level.toDoubleOrNull()?.let { RenderConfigData.set("lvl", it) }
+    }
+
+    val renderSections = remember {
+        RenderConfigData.renderSections.filter { it.id in setOf("sec-preset", "sec-respack", "sec-params", "sec-audio") }
+    }
+    val chartSections = remember {
+        val byId = RenderConfigData.chartSections.associateBy { it.id }
+        val moreFields = (byId["sec-more-chart"]?.fields ?: emptyList()) +
+            (RenderConfigData.renderSections.firstOrNull { it.id == "sec-more-render" }?.fields ?: emptyList())
         buildList {
-            add(DprAnchor("谱面信息", "sec-chart-info"))
-            add(DprAnchor("渲染"))
-            RenderConfigData.renderSections.forEach { add(DprAnchor(it.title, it.id)) }
-            add(DprAnchor("谱面"))
-            RenderConfigData.chartSections.forEach { add(DprAnchor(it.title, it.id)) }
+            byId["sec-render-item"]?.let { add(it) }
+            byId["sec-chart-bg"]?.let { add(it) }
+            RenderConfigData.renderSections.firstOrNull { it.id == "sec-player" }?.let { add(it) }
+            byId["sec-chart-key"]?.let { add(it) }
+            byId["sec-chart-line"]?.let { add(it) }
+            byId["sec-block-area"]?.let { add(it) }
+            byId["sec-chart-mod"]?.let { add(it) }
+            add(SectionDef("sec-more-chart", "更多", moreFields))
+        }
+    }
+
+    val hero = remember { DprNavLeaf("谱面信息", "sec-chart-info", sectionIcon("sec-chart-info")) }
+    val navGroups = remember(renderSections, chartSections) {
+        listOf(
+            DprNavGroup(
+                "渲染", "grp-render", sectionIcon("grp-render"),
+                renderSections.map { DprNavLeaf(it.title, it.id, sectionIcon(it.id)) },
+            ),
+            DprNavGroup(
+                "谱面", "grp-chart", sectionIcon("grp-chart"),
+                chartSections.map { DprNavLeaf(it.title, it.id, sectionIcon(it.id)) },
+            ),
+        )
+    }
+
+    // 滚动联动高亮：取「最后一个 top ≤ 滚动位置 + 判定线」的锚点（与桌面端 onAnyScroll 同义）
+    val thresholdPx = with(density) { 72.dp.roundToPx() }
+    val activeAnchor by remember {
+        derivedStateOf {
+            val line = scroll.value + thresholdPx
+            val hit = offsets.entries.filter { it.value <= line }.maxByOrNull { it.value }
+            hit?.key ?: "sec-chart-info"
         }
     }
 
@@ -102,7 +154,9 @@ fun RenderPanelScreen(
         activeTab = activeTab,
         onTab = onTab,
         onPart = onPart,
-        anchors = anchors,
+        hero = hero,
+        groups = navGroups,
+        activeAnchor = activeAnchor,
         onAnchor = ::jump,
         bottomBar = {
             RenderActionBar(
@@ -113,35 +167,54 @@ fun RenderPanelScreen(
                 showPlayButton = showPlayButton,
             )
         },
-    ) { compact ->
+    ) { _ ->
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scroll)
-                .padding(
-                    horizontal = if (compact) 12.dp else 20.dp,
-                    vertical = if (compact) 10.dp else 14.dp,
-                ),
+                .padding(start = 24.dp, end = 24.dp, top = 24.dp),
         ) {
-            ChartHeader(entry = chartEntry, onPick = onPickChart, offsets = offsets, compact = compact)
-            Spacer(Modifier.height(if (compact) 12.dp else 16.dp))
-
-            GroupHeader("渲染", "grp-render", collapsed, offsets)
-            if (collapsed["grp-render"] != true) {
-                RenderConfigData.renderSections.forEach { RenderSection(it, collapsed, offsets, compact) }
+            // ── 谱面信息（PhiSection variant=hero）：横幅 + 谱面信息表单 ──
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { offsets["sec-chart-info"] = it.boundsInParent().top.toInt() },
+            ) {
+                ChartHero(entry = chartEntry, onPick = onPickChart)
+                if (chartEntry != null) {
+                    ChartInfoForm()
+                }
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
             }
+
+            // ── 「渲染」组（hero 后面第一组：桌面端把间距放宽到 32 dp） ──
             Spacer(Modifier.height(16.dp))
-
-            GroupHeader("谱面", "grp-chart", collapsed, offsets)
-            if (collapsed["grp-chart"] != true) {
-                RenderConfigData.chartSections.forEach { RenderSection(it, collapsed, offsets, compact) }
+            DprGroup("渲染") {
+                renderSections.forEachIndexed { index, section ->
+                    RenderSection(
+                        section = section,
+                        collapsed = collapsedSections,
+                        offsets = offsets,
+                        first = index == 0,
+                    )
+                }
             }
-            Spacer(Modifier.height(28.dp))
+            DprGroup("谱面") {
+                chartSections.forEachIndexed { index, section ->
+                    RenderSection(
+                        section = section,
+                        collapsed = collapsedSections,
+                        offsets = offsets,
+                        first = index == 0,
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-/** 贴底操作条：桌面端 `.render-view__actions`，一条 0.5 dp 顶线 + 贴页面底色的按钮。 */
+/** 贴底操作条：桌面端 `.render-view__actions`（顶部 0.5 px 线、8/24 内边距、40 dp 按钮、8 dp 间隔）。 */
 @Composable
 private fun RenderActionBar(
     onTweakOffset: () -> Unit,
@@ -150,151 +223,196 @@ private fun RenderActionBar(
     onRender: () -> Unit,
     showPlayButton: Boolean,
 ) {
-    Column(Modifier.fillMaxWidth().background(Phi.BgPage)) {
-        DprHairline(Modifier.background(Phi.Border3))
+    Column(Modifier.fillMaxWidth().background(Phi.BgBase)) {
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
         Row(
-            Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DprTextButton("调整延时", onTweakOffset, color = Phi.TextSecondary)
+            DprTextButton("调整延时", onTweakOffset)
             Spacer(Modifier.weight(1f))
             if (showPlayButton) {
-                DprButton("游玩", onPlay)
+                DprButton("游玩", onPlay, accent = true)
                 Spacer(Modifier.width(8.dp))
             }
-            DprButton("预览", onPreview)
+            DprButton("预览", onPreview, accent = true)
             Spacer(Modifier.width(8.dp))
             DprButton("渲染", onRender, accent = true)
         }
     }
 }
 
-// ───────────────────────── 谱面信息横幅 ─────────────────────────
+// ───────────────────────── 谱面横幅（ChartHero.vue 1:1） ─────────────────────────
 
 /**
- * 谱面信息横幅：曲绘模糊铺底（桌面端 `ChartHero.vue` 的 banner 背景）+ 两层压暗遮罩 +
- * 大标题/元信息 + 右侧曲绘。整块可点，进系统文件选择器选谱。
+ * 谱面横幅 —— 桌面端 `ChartHero.vue`：
+ *  - 最小高 168 dp（空态 96 dp），底 `--phi-bg-layer-2`（`#2c2c2e`）；
+ *  - 背景曲绘放大模糊：`blur(36px) saturate(1.4) opacity: 0.55`（这里用小图盒式模糊近似）；
+ *  - 遮罩两层：横向 base 0% → 42% 处 55% → 100% 透明；纵向底 base → 向上 65% 透明；
+ *  - 曲名 1.5 rem / 600；难度徽章 20 dp 高、`#545557` 底、白字 0.72 rem；
+ *  - 曲师 / 画师 / 谱师各自独占一行（0.85 rem，键 caption 0.78 rem）；
+ *  - 右侧曲绘 300 dp 宽、2048:1080（窄屏 @900 降到 208 dp），0.5 px 描边；下方 0.7 rem 路径。
  */
 @Composable
-private fun ChartHeader(
-    entry: ChartEntry?,
-    onPick: () -> Unit,
-    offsets: MutableMap<String, Int>,
-    compact: Boolean,
-) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(if (compact) 166.dp else 178.dp)
-            .background(Phi.BgSurface)
-            .border(1.dp, Phi.Border2, RectangleShape)
-            .onGloballyPositioned { offsets["sec-chart-info"] = it.boundsInParent().top.toInt() }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onPick,
-            )
-            .clipToBounds(),
-    ) {
-        // 严格对齐桌面端 ChartHero.vue：
-        //   .chart-hero__bg    { opacity: 0.55; filter: blur(36px) saturate(1.4) }
-        //   .chart-hero__scrim {
-        //     linear-gradient(90deg, base 0%, base 55% 42%, transparent 100%),
-        //     linear-gradient(0deg,  base 0%, transparent 65%)
-        //   }
-        ChartBackdrop(entry?.illustrationPath)
-        Box(
-            Modifier.fillMaxSize().background(
-                // CSS 的 0deg 从下往上：底部 base 全不透明，向上 65% 处透明。
-                Brush.verticalGradient(
-                    0f to Phi.BgBase.copy(alpha = 0f),
-                    0.35f to Phi.BgBase.copy(alpha = 0f),
-                    1f to Phi.BgBase,
-                ),
-            ),
-        )
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
-                    0f to Phi.BgBase,
-                    0.42f to Phi.BgBase.copy(alpha = 0.55f),
-                    1f to Phi.BgBase.copy(alpha = 0f),
-                ),
-            ),
-        )
+private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 900.dp
+        val coverW = if (narrow) 208.dp else 300.dp
+        val coverH = coverW * 1080f / 2048f
+        val nameSize = if (narrow) 20.sp else 24.sp
+        val heroMin = if (entry == null) 96.dp else 168.dp
 
-        Row(
+        Box(
             Modifier
-                .fillMaxSize()
-                .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.Top,
+                .fillMaxWidth()
+                .heightIn(min = heroMin)
+                .background(Phi.BgLayer2)
+                .clipToBounds(),
         ) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                Text(
-                    entry?.name ?: "点击选择谱面",
-                    color = if (entry != null) Phi.Text else Phi.TextTertiary,
-                    fontSize = if (compact) 22.sp else 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            val cover = entry?.illustrationPath
+            if (cover != null) {
+                ChartBackdrop(cover)
+                // 纵向：底部 base 全不透明，向上 65% 处透明
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Phi.BgBase.copy(alpha = 0f),
+                            0.35f to Phi.BgBase.copy(alpha = 0f),
+                            1f to Phi.BgBase,
+                        ),
+                    ),
                 )
-                Spacer(Modifier.height(7.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .background(Phi.BgRaised, RectangleShape)
-                            .border(1.dp, Phi.Border2, RectangleShape)
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(chartLevelText(entry), color = Phi.TextSecondary, fontSize = 11.sp)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (entry == null) "点击选择谱面文件" else "点击更换谱面",
-                        color = if (entry == null) Phi.Accent else Phi.TextCaption,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                MetaRow("曲师", entry?.composer?.takeIf { it.isNotBlank() } ?: "—")
-                MetaRow("画师", entry?.illustrator?.takeIf { it.isNotBlank() } ?: "—")
-                MetaRow("谱师", entry?.charter?.takeIf { it.isNotBlank() } ?: "—")
+                // 横向：base 0% → 42% 处 55% → 100% 透明
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.horizontalGradient(
+                            0f to Phi.BgBase,
+                            0.42f to Phi.BgBase.copy(alpha = 0.55f),
+                            1f to Phi.BgBase.copy(alpha = 0f),
+                        ),
+                    ),
+                )
             }
-            Spacer(Modifier.width(12.dp))
-            val jacketW = if (compact) 106.dp else 200.dp
-            val jacketH = if (compact) 60.dp else 112.dp
-            Column(horizontalAlignment = Alignment.End) {
+
+            if (entry == null) {
                 Box(
                     Modifier
-                        .width(jacketW)
-                        .height(jacketH)
-                        .background(Phi.BgRaised, RectangleShape)
-                        .border(1.dp, Phi.Border2, RectangleShape),
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onPick,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ChartJacket(entry?.illustrationPath)
+                    Text(
+                        "点击选择谱面文件（也可以把谱面拖到这里）",
+                        color = Phi.TextCaption,
+                        fontSize = 15.2.sp,
+                    )
                 }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    entry?.path?.substringAfterLast('/') ?: "未选择文件",
-                    color = Phi.TextTertiary,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(jacketW),
-                )
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 168.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onPick,
+                        )
+                        .padding(start = 20.dp, end = 36.dp, top = 20.dp, bottom = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.name.ifBlank { "曲名" },
+                            color = Phi.Text,
+                            fontSize = nameSize,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = nameSize * 1.25f,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .height(20.dp)
+                                    .background(Phi.TrackThumb, RectangleShape)
+                                    .padding(horizontal = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    chartLevelText(entry),
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    letterSpacing = 0.69.sp,
+                                )
+                            }
+                        }
+                        val credits = listOf(
+                            "曲师" to entry.composer,
+                            "画师" to entry.illustrator,
+                            "谱师" to entry.charter,
+                        ).filter { it.second.isNotBlank() }
+                        credits.forEach { (k, v) ->
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(k, color = Phi.TextCaption, fontSize = 12.5.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    v,
+                                    color = Phi.TextSecondary,
+                                    fontSize = 13.6.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(20.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Box(
+                            Modifier
+                                .width(coverW)
+                                .height(coverH)
+                                .background(Phi.BgLayer3, RectangleShape)
+                                .border(0.5.dp, Phi.Border3, RectangleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (entry.illustrationPath != null) {
+                                ChartJacket(entry.illustrationPath)
+                            } else {
+                                Text("▤", color = Phi.TextCaption, fontSize = 30.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            entry.path,
+                            color = Phi.TextCaption,
+                            fontSize = 11.2.sp,
+                            lineHeight = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(coverW),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** 横幅背景：曲绘糊成色斑（`opacity: 0.55`，见 ChartHeader）。 */
+/** 横幅背景：曲绘糊成色斑（`opacity: 0.55`，见 ChartHero）。 */
 @Composable
-private fun ChartBackdrop(path: String?) {
+private fun ChartBackdrop(path: String) {
     var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(path) {
-        bitmap = if (path == null) null else withContext(Dispatchers.IO) {
-            runCatching { decodeBlurred(path) }.getOrNull()
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching { decodeBlurred(path, targetWidth = 128, radius = 6, passes = 3) }.getOrNull()
         }
     }
     bitmap?.let {
@@ -309,22 +427,7 @@ private fun ChartBackdrop(path: String?) {
 }
 
 @Composable
-private fun MetaRow(key: String, value: String) {
-    Row(Modifier.height(19.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(key, color = Phi.TextDimmed, fontSize = 11.sp, modifier = Modifier.width(36.dp))
-        Text(
-            value,
-            color = Phi.TextSecondary,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun ChartJacket(path: String?) {
-    if (path == null) return
+private fun ChartJacket(path: String) {
     var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(path) {
         bitmap = withContext(Dispatchers.IO) {
@@ -341,58 +444,61 @@ private fun ChartJacket(path: String?) {
     }
 }
 
-// ───────────────────────── 分组 / 字段列表 ─────────────────────────
+// ───────────────────────── 谱面信息表单（RenderView chart-info 插槽） ─────────────────────────
 
-/**
- * 一级分组标题 —— 桌面端 `PhiGroup.vue`：左侧 3 dp 强调色竖条贯穿整条标题带、7% 白填充底。
- */
+/** 谱面信息表单：曲名/曲师/谱师/画师 2 栏 → 文件/难度/定数/偏移/总分 3 栏 → 简介/Tip 整行。 */
 @Composable
-private fun GroupHeader(
-    title: String,
-    id: String,
-    collapsed: MutableMap<String, Boolean>,
-    offsets: MutableMap<String, Int>,
-) {
-    val open = collapsed[id] != true
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .onGloballyPositioned { offsets[id] = it.boundsInParent().top.toInt() }
-            .background(Phi.Hover)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { collapsed[id] = open },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(Phi.Accent))
-        Spacer(Modifier.width(12.dp))
-        Text(title, color = Phi.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.weight(1f))
-        Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 12.sp)
-        Spacer(Modifier.width(12.dp))
-    }
+private fun ChartInfoForm() {
+    val byKey = RenderConfigData.chartInfoFields.associateBy { it.key }
+    fun cell(key: String) = CfgCell(
+        label = byKey[key]?.label ?: key,
+        control = { byKey[key]?.let { FieldControl(it) } },
+    )
+    DprConfigGrid(
+        cells = listOf("info.name", "info.composer", "info.charter", "info.illustrator").map { cell(it) },
+        preferColumns = 2,
+    )
+    DprConfigGrid(
+        cells = listOf(
+            "info.chart", "info.music", "info.illustration",
+            "diff", "lvl", "difficulty", "offsetMs", "scoreTotal",
+        ).map { cell(it) },
+        preferColumns = 3,
+        topPadding = 0.dp,
+    )
+    DprConfigGrid(
+        cells = listOf("info.intro", "info.tip").map { cell(it).copy(full = true, labelWidth = 160.dp) },
+        preferColumns = 1,
+        topPadding = 0.dp,
+    )
 }
 
+// ───────────────────────── 二级分区（PhiSection.vue 1:1） ─────────────────────────
+
 /**
- * 二级分区 —— 桌面端 `PhiSection.vue`：无填充底、标题 14 sp 次级字色 + 3×16 短竖条；
- * 展开后内容装在一块 `SURFACE_1` 的直角卡片里（DPSSimulator 的面板观感）。
+ * 二级分区 —— 桌面端 `PhiSection.vue`：
+ *  - 顶部 0.5 px 细线（第一条不画）、margin-top 16 dp；
+ *  - 标题行 44 dp、左右 8 dp、标题 1 rem 600 纯白、前面一根 3×15 短竖条、右端 chevron；
+ *  - 组体左右内边距 8 / 19 dp、上下 4 / 16 dp，左侧 9 dp 处一条 1 px 导引竖线；
+ *  - 内容直接铺 `.cfg-grid`（无填充底、无卡片）。
  */
 @Composable
 private fun RenderSection(
     section: SectionDef,
     collapsed: MutableMap<String, Boolean>,
     offsets: MutableMap<String, Int>,
-    compact: Boolean,
+    first: Boolean,
 ) {
     val open = collapsed[section.id] != true
     Column(
         Modifier
             .fillMaxWidth()
             .onGloballyPositioned { offsets[section.id] = it.boundsInParent().top.toInt() }
-            .padding(bottom = 6.dp),
+            .padding(top = if (first) 0.dp else 16.dp),
     ) {
+        if (!first) {
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -401,102 +507,71 @@ private fun RenderSection(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { collapsed[section.id] = open }
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(3.dp).height(16.dp).background(Phi.Border4))
-            Spacer(Modifier.width(9.dp))
+            Box(Modifier.width(3.dp).height(15.dp).background(Phi.Border4))
+            Spacer(Modifier.width(8.dp))
             Text(
                 section.title,
-                color = Phi.TextSecondary,
-                fontSize = 14.sp,
+                color = Phi.Text,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
+                lineHeight = 21.sp,
             )
             Spacer(Modifier.weight(1f))
-            Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 11.sp)
+            Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
         if (open) {
-            Box(
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Phi.BgSurface, RectangleShape)
-                    .border(1.dp, Phi.Border2, RectangleShape),
+                    .height(IntrinsicSize.Min),
             ) {
-                FieldGrid(section.fields, compact)
+                // 导引竖线：位于 section 左缘 9 dp，贯穿整个 body
+                Box(
+                    Modifier
+                        .width(19.dp)
+                        .fillMaxHeight()
+                        .drawBehind {
+                            val x = 9.dp.toPx()
+                            drawLine(
+                                color = Phi.Border2,
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        },
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .padding(top = 4.dp, bottom = 16.dp, end = 8.dp),
+                ) {
+                    FieldGrid(section.fields)
+                }
             }
         }
     }
 }
 
-/** 长输入框独占一整行（在宽屏多列网格里会打断分块）。 */
+/** 整行的长字段（桌面端 `.cfg-item--full`）：文件名格式 / 资源包 / 水印。 */
 private val wideKeys = setOf("fileNameFormat", "resPackPath", "watermark")
 
-/**
- * 字段列表：窄屏单列（DPSSimulator 设置页那种「左标签、右控件」的列表行），
- * 宽屏按内容宽度排 2~3 列（桌面端 `.cfg-grid`），整行的长字段单独占一行。
- */
+/** 字段网格：把 FieldDef 适配成桌面端 `.cfg-grid` 的 CfgCell。 */
 @Composable
-private fun FieldGrid(fields: List<FieldDef>, compact: Boolean) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = when {
-            compact -> 1
-            maxWidth >= 860.dp -> 3
-            maxWidth >= 520.dp -> 2
-            else -> 1
-        }
-        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            var i = 0
-            var first = true
-            while (i < fields.size) {
-                if (fields[i].key in wideKeys || columns == 1) {
-                    if (!first) DprHairline(Modifier.background(Phi.Border1))
-                    first = false
-                    FieldRow(fields[i], Modifier.fillMaxWidth(), compact)
-                    i += 1
-                    continue
-                }
-                // 连续的普通字段按 columns 分块
-                val run = ArrayList<FieldDef>()
-                while (i < fields.size && fields[i].key !in wideKeys) {
-                    run += fields[i]
-                    i += 1
-                }
-                run.chunked(columns).forEach { row ->
-                    if (!first) DprHairline(Modifier.background(Phi.Border1))
-                    first = false
-                    Row(Modifier.fillMaxWidth()) {
-                        row.forEach { f -> FieldRow(f, Modifier.weight(1f), compact) }
-                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
-            }
-        }
+private fun FieldGrid(fields: List<FieldDef>) {
+    val cells = fields.map { f ->
+        CfgCell(
+            label = f.label,
+            full = f.key in wideKeys,
+            control = { FieldControl(f) },
+        )
     }
+    DprConfigGrid(cells = cells, preferColumns = 3)
 }
 
-@Composable
-private fun FieldRow(field: FieldDef, modifier: Modifier, compact: Boolean) {
-    Row(
-        modifier.heightIn(min = if (compact) 48.dp else 44.dp).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            field.label,
-            modifier = Modifier.weight(1f),
-            color = Phi.TextSecondary,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier.width(if (compact) 152.dp else 164.dp),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            FieldControl(field)
-        }
-    }
-}
+// ───────────────────────── 字段控件 ─────────────────────────
 
 @Composable
 private fun FieldControl(field: FieldDef) {
@@ -511,7 +586,6 @@ private fun FieldControl(field: FieldDef) {
             GameSettings.applyFromRender(context)
         }
     }
-    // 资源包路径不让人手打绝对路径：直接列 `appendant/` 里能用的皮肤包。
     if (field.key == "resPackPath") {
         ResPackField(value) { commit(it) }
         return
@@ -522,6 +596,7 @@ private fun FieldControl(field: FieldDef) {
             current = value,
             options = field.type.items,
             onPick = { commit(it) },
+            modifier = Modifier.fillMaxWidth(),
         )
         FieldType.Number, FieldType.Time, FieldType.Text, FieldType.Color -> DprTextField(
             value = value,
@@ -537,12 +612,7 @@ private fun FieldControl(field: FieldDef) {
     }
 }
 
-/**
- * 「资源包路径」下拉：列 `appendant/` 里齐全的皮肤包。
- *
- * 引擎那边 `resPackPath` 只认「包路径」或 `null`（`null` 走内置皮肤），所以「[默认]」
- * 提交的是空串，由 `toEngineJson` 转成 NULL。没有可选项时给一句提示，而不是留个空下拉。
- */
+/** 「资源包路径」下拉：列 `appendant/` 里齐全的皮肤包。 */
 @Composable
 private fun ResPackField(current: String, onPick: (String) -> Unit) {
     val context = LocalContext.current
@@ -561,49 +631,49 @@ private fun ResPackField(current: String, onPick: (String) -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .background(Phi.BgSurface)
-                .border(1.dp, Phi.Border3, RectangleShape)
+                .height(42.dp)
+                .background(Phi.Input, RectangleShape)
+                .border(1.dp, if (expanded) Phi.Accent else Phi.Border3, RectangleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { expanded = true }
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 label,
                 modifier = Modifier.weight(1f),
                 color = Phi.Text,
-                fontSize = 12.sp,
+                fontSize = 16.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text("▾", color = Phi.TextDimmed, fontSize = 10.sp)
+            Text("▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
-        androidx.compose.material3.DropdownMenu(
+        DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Phi.BgRaised).border(1.dp, Phi.Border2, RectangleShape),
+            modifier = Modifier.background(Phi.BgLayer2).border(0.5.dp, Phi.Border3, RectangleShape),
         ) {
-            androidx.compose.material3.DropdownMenuItem(
-                text = { Text("[默认]  内置皮肤", color = Phi.Text, fontSize = 13.sp) },
+            DropdownMenuItem(
+                text = { Text("[默认]  内置皮肤", color = Phi.Text, fontSize = 14.sp) },
                 onClick = { onPick("[默认]"); expanded = false },
             )
             packs.forEach { pack ->
-                androidx.compose.material3.DropdownMenuItem(
+                DropdownMenuItem(
                     text = {
                         Column {
-                            Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 13.sp)
-                            Text(pack.name, color = Phi.TextDimmed, fontSize = 10.sp)
+                            Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 14.sp)
+                            Text(pack.name, color = Phi.TextCaption, fontSize = 11.sp)
                         }
                     },
                     onClick = { onPick(pack.path); expanded = false },
                 )
             }
             if (packs.isEmpty()) {
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("appendant/ 里还没有皮肤包，去「设置 → 资源包」导入", color = Phi.TextDimmed, fontSize = 11.sp) },
+                DropdownMenuItem(
+                    text = { Text("appendant/ 里还没有皮肤包，去「设置 → 资源包」导入", color = Phi.TextCaption, fontSize = 12.sp) },
                     onClick = { expanded = false },
                 )
             }
