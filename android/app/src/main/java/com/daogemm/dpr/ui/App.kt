@@ -337,6 +337,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
             exit = fadeOut(),
         ) {
             Box(Modifier.fillMaxSize().background(MaterialBackground)) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalDprEmbedded provides embedded) {
                 when (val r = route) {
                     Route.Render -> RenderPanelScreen(
                         chartEntry = renderEntry,
@@ -437,6 +438,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         initialUri = malodyUri,
                     )
                     is Route.Play -> Unit
+                }
                 }
             }
         }

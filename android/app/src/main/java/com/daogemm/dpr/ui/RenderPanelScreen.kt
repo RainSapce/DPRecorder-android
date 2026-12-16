@@ -6,8 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,17 +15,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -36,8 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -46,12 +41,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.chart.ChartEntry
@@ -62,25 +54,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 渲染页整体缩放系数。
+ * 「渲染」页 —— 版式对齐桌面端 `ConfigView.vue` / `App.vue`，手机窄屏按 DPSSimulator
+ * 的设置列表方式排成单列，宽屏恢复桌面端的三列网格。
  *
- * 桌面版就是按 1:1 的 dp 排的，这里保持 100%，和原版一一对应。
- * （曾经放大到 1.25/1.55，字是大了，但网格、间距、字号比例全和原版对不上。）
- */
-private const val UI_SCALE = 1.0f
-
-/**
- * DPR 桌面版「渲染」页的 Android 复刻。
- *
- * 版式对齐上游 `ConfigView.vue` / `App.vue`：
- *   顶栏（DPRecorder v1.4.0 · Render / Editor）
- *   → 左侧一级导航（渲染 / 批量 / 任务）+ 锚点树（谱面信息 / 谱面）
- *   → 谱面信息横幅卡（标题 / 键·曲师·谱师·谱面 / 曲绘 / 路径）
+ *  顶栏（DPRecorder v1.4.0 · Render / Editor）
+ *   → 窄屏：底栏导航 + 抽屉里的「渲染 / 批量 / 任务 / 设置」与锚点树
+ *     宽屏：左侧常驻栏（同 DPSSimulator 的 rail）+ 右侧内容 + 锚点树
+ *   → 谱面信息横幅（曲绘模糊底 + 两层遮罩，原样照 `ChartHero.vue`）
  *   → 「渲染」组（预设配置 · 资源包 · 参数 · 音频 · 玩家 · 更多）
  *   → 「谱面」组（元素 · 界面 · 按键 · 判定线 · 噪域 · 谱面修改 · 更多）
  *   → 贴底操作条（调整延时 / 预览 / 渲染）
- *
- * 字段一律三列网格，左标签右控件；开关是原版那对 `✓` `×` 双按钮。
  */
 @Composable
 fun RenderPanelScreen(
@@ -95,28 +78,6 @@ fun RenderPanelScreen(
     showPlayButton: Boolean = true,
     onPart: (Part) -> Unit = {},
 ) {
-    val baseDensity = LocalDensity.current
-    CompositionLocalProvider(
-        LocalDensity provides Density(baseDensity.density * UI_SCALE, baseDensity.fontScale),
-    ) {
-        RenderPanelContent(
-            chartEntry, activeTab, onTab, onPickChart, onPlay, onPreview, onRender, onTweakOffset, onPart,
-        )
-    }
-}
-
-@Composable
-private fun RenderPanelContent(
-    chartEntry: ChartEntry?,
-    activeTab: String,
-    onTab: (String) -> Unit,
-    onPickChart: () -> Unit,
-    onPlay: () -> Unit,
-    onPreview: () -> Unit,
-    onRender: () -> Unit,
-    onTweakOffset: () -> Unit,
-    onPart: (Part) -> Unit,
-) {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val offsets = remember { mutableStateMapOf<String, Int>() }
@@ -126,303 +87,208 @@ private fun RenderPanelContent(
         scope.launch { scroll.animateScrollTo((offsets[id] ?: 0).coerceAtLeast(0)) }
     }
 
-    Column(Modifier.fillMaxSize().background(Phi.BgPage)) {
-        // ── 顶栏 ── 与其它页同一份：DPRecorder + [Render|Editor] 切换器。
-        // 安卓没有窗口概念，不画最小化/最大化/关闭。
-        DprTopBar(Part.of(activeTab), onPart)
-
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            // ── 左侧导航 ──
-            Column(
-                Modifier
-                    .width(178.dp)
-                    .fillMaxHeight()
-                    .background(Phi.NavFill)
-                    .padding(vertical = 6.dp),
-            ) {
-                RailItem("\u25C8", "渲染", activeTab == "渲染") { onTab("渲染") }
-                RailItem("\u25A4", "批量", activeTab == "批量") { onTab("批量") }
-                RailItem("\u2261", "任务", activeTab == "任务") { onTab("任务") }
-
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Phi.Border1))
-                Spacer(Modifier.height(4.dp))
-
-                // 锚点树（可折叠，点一条跳一段，和桌面端一样）
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    TreeGroup(
-                        "谱面信息",
-                        listOf("谱面信息" to "sec-chart-info"),
-                        collapsed,
-                        ::jump,
-                    )
-                    TreeGroup(
-                        "谱面",
-                        (RenderConfigData.renderSections + RenderConfigData.chartSections)
-                            .map { it.title to it.id },
-                        collapsed,
-                        ::jump,
-                    )
-                }
-
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Phi.Border1))
-                RailItem("\u2699", "设置", false) { onTab("设置") }
-            }
-
-            // ── 内容区 ──
-            // 底色用 `--phi-bg-page`（#232324）：桌面端整个渲染页就是这一层色，
-            // 分区靠「细线 + 栏间竖线」分，不靠给每块铺一层更亮的底。
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Phi.BgPage)
-                    .verticalScroll(scroll)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                ChartHeader(entry = chartEntry, onPick = onPickChart, offsets = offsets)
-                Spacer(Modifier.height(10.dp))
-
-                // 「渲染」组
-                GroupHeader("渲染", "grp-render", collapsed, offsets)
-                if (collapsed["grp-render"] != true) {
-                    RenderConfigData.renderSections.forEach { RenderSection(it, collapsed, offsets) }
-                }
-                Spacer(Modifier.height(16.dp))
-                // 「谱面」组
-                GroupHeader("谱面", "grp-chart", collapsed, offsets)
-                if (collapsed["grp-chart"] != true) {
-                    RenderConfigData.chartSections.forEach { RenderSection(it, collapsed, offsets) }
-                }
-                Spacer(Modifier.height(24.dp))
-            }
+    val anchors = remember {
+        buildList {
+            add(DprAnchor("谱面信息", "sec-chart-info"))
+            add(DprAnchor("渲染"))
+            RenderConfigData.renderSections.forEach { add(DprAnchor(it.title, it.id)) }
+            add(DprAnchor("谱面"))
+            RenderConfigData.chartSections.forEach { add(DprAnchor(it.title, it.id)) }
         }
+    }
 
-        // ── 贴底操作条 ──
-        // 桌面端 `.render-view__actions`：只有一条顶部 0.5px 细线，没有填充底
-        // （它贴在页面底色上），按钮是 `v-btn variant="text"`，最右那个「渲染」是实心强调色。
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
-        Row(
+    DprScaffold(
+        part = Part.of(activeTab),
+        activeTab = activeTab,
+        onTab = onTab,
+        onPart = onPart,
+        anchors = anchors,
+        onAnchor = ::jump,
+        bottomBar = {
+            RenderActionBar(
+                onTweakOffset = onTweakOffset,
+                onPlay = onPlay,
+                onPreview = onPreview,
+                onRender = onRender,
+                showPlayButton = showPlayButton,
+            )
+        },
+    ) { compact ->
+        Column(
             Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-                .background(Phi.BgPage)
-                .padding(horizontal = 10.dp),
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(
+                    horizontal = if (compact) 12.dp else 20.dp,
+                    vertical = if (compact) 10.dp else 14.dp,
+                ),
+        ) {
+            ChartHeader(entry = chartEntry, onPick = onPickChart, offsets = offsets, compact = compact)
+            Spacer(Modifier.height(if (compact) 12.dp else 16.dp))
+
+            GroupHeader("渲染", "grp-render", collapsed, offsets)
+            if (collapsed["grp-render"] != true) {
+                RenderConfigData.renderSections.forEach { RenderSection(it, collapsed, offsets, compact) }
+            }
+            Spacer(Modifier.height(16.dp))
+
+            GroupHeader("谱面", "grp-chart", collapsed, offsets)
+            if (collapsed["grp-chart"] != true) {
+                RenderConfigData.chartSections.forEach { RenderSection(it, collapsed, offsets, compact) }
+            }
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+/** 贴底操作条：桌面端 `.render-view__actions`，一条 0.5 dp 顶线 + 贴页面底色的按钮。 */
+@Composable
+private fun RenderActionBar(
+    onTweakOffset: () -> Unit,
+    onPlay: () -> Unit,
+    onPreview: () -> Unit,
+    onRender: () -> Unit,
+    showPlayButton: Boolean,
+) {
+    Column(Modifier.fillMaxWidth().background(Phi.BgPage)) {
+        DprHairline(Modifier.background(Phi.Border3))
+        Row(
+            Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarButton("调整延时", onTweakOffset)
+            DprTextButton("调整延时", onTweakOffset, color = Phi.TextSecondary)
             Spacer(Modifier.weight(1f))
-            // 纯自动渲染工具：不再提供手动打谱入口，统一 autoplay 预览。
-            BarButton("预览", onPreview)
-            Spacer(Modifier.width(4.dp))
-            BarButton("渲染", onRender, accent = true)
-        }
-    }
-}
-
-// ───────────────────────── 顶栏以下的小部件 ─────────────────────────
-
-@Composable
-private fun RailItem(icon: String, label: String, active: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(32.dp)
-            // 选中项是 `--phi-nav-item-active`（#43454a），不是卡片底色
-            .background(if (active) Phi.NavActive else Color.Transparent)
-            .clickable { onClick() }
-            .padding(start = 12.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // 选中项左侧一条蓝色竖条，和原版导航一致。
-        Box(
-            Modifier
-                .width(2.dp)
-                .height(14.dp)
-                .background(if (active) Phi.Accent else Color.Transparent),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(icon, color = if (active) Phi.Accent else Phi.TextTertiary, fontSize = 11.sp)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            label,
-            color = if (active) Phi.Text else Phi.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-        )
-    }
-}
-
-@Composable
-private fun TreeGroup(
-    title: String,
-    anchors: List<Pair<String, String>>,
-    collapsed: MutableMap<String, Boolean>,
-    onJump: (String) -> Unit,
-) {
-    val key = "tree-$title"
-    val open = collapsed[key] != true
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(28.dp)
-            .clickable { collapsed[key] = open }
-            .padding(start = 12.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(if (open) "▾" else "▸", color = Phi.TextDimmed, fontSize = 9.sp)
-        Spacer(Modifier.width(6.dp))
-        Text(title, color = Phi.TextTertiary, fontSize = 10.sp)
-    }
-    if (open) {
-        anchors.forEach { (label, id) ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .clickable { onJump(id) }
-                    .padding(start = 30.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, color = Phi.TextDimmed, fontSize = 10.sp)
+            if (showPlayButton) {
+                DprButton("游玩", onPlay)
+                Spacer(Modifier.width(8.dp))
             }
+            DprButton("预览", onPreview)
+            Spacer(Modifier.width(8.dp))
+            DprButton("渲染", onRender, accent = true)
         }
     }
 }
+
+// ───────────────────────── 谱面信息横幅 ─────────────────────────
 
 /**
- * 底栏按钮 —— 桌面端 `v-btn variant="text"`：无底、无描边、白字，
- * 最右那个「渲染」套 `gradient-primary`（实心强调色 + 反色字）。
+ * 谱面信息横幅：曲绘模糊铺底（桌面端 `ChartHero.vue` 的 banner 背景）+ 两层压暗遮罩 +
+ * 大标题/元信息 + 右侧曲绘。整块可点，进系统文件选择器选谱。
  */
 @Composable
-private fun BarButton(label: String, onClick: () -> Unit, accent: Boolean = false) {
+private fun ChartHeader(
+    entry: ChartEntry?,
+    onPick: () -> Unit,
+    offsets: MutableMap<String, Int>,
+    compact: Boolean,
+) {
     Box(
         Modifier
-            .height(32.dp)
-            .background(if (accent) Phi.Accent else Color.Transparent, RectangleShape)
+            .fillMaxWidth()
+            .height(if (compact) 166.dp else 178.dp)
+            .background(Phi.BgSurface)
+            .border(1.dp, Phi.Border2, RectangleShape)
+            .onGloballyPositioned { offsets["sec-chart-info"] = it.boundsInParent().top.toInt() }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick,
+                onClick = onPick,
             )
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = if (accent) Phi.OnPrimary else Phi.TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (accent) FontWeight.Medium else FontWeight.Normal,
-        )
-    }
-}
-
-/**
- * 谱面信息横幅：曲绘模糊铺底（桌面端那层 banner 背景）+ 压暗渐变 + 大标题/元信息 + 右侧曲绘。
- * 点击进选谱。
- */
-@Composable
-private fun ChartHeader(entry: ChartEntry?, onPick: () -> Unit, offsets: MutableMap<String, Int>) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(142.dp)
-            .background(Phi.BgLayer1)
-            .onGloballyPositioned { offsets["sec-chart-info"] = it.boundsInParent().top.toInt() }
-            .clickable { onPick() }
             .clipToBounds(),
     ) {
         // 严格对齐桌面端 ChartHero.vue：
-        //   .chart-hero__bg      { opacity: 0.55; filter: blur(36px) saturate(1.4) }
-        //   .chart-hero__scrim   {
+        //   .chart-hero__bg    { opacity: 0.55; filter: blur(36px) saturate(1.4) }
+        //   .chart-hero__scrim {
         //     linear-gradient(90deg, base 0%, base 55% 42%, transparent 100%),
         //     linear-gradient(0deg,  base 0%, transparent 65%)
         //   }
-        // 两层遮罩叠加，横向渐变在上（和 CSS 多背景顺序一致）。
         ChartBackdrop(entry?.illustrationPath)
         Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    // CSS 的 0deg 是从下往上：底部 base 全不透明，向上 65% 处透明。
-                    // Compose 的 verticalGradient 是从上往下，所以透明段是顶部 35%。
-                    Brush.verticalGradient(
-                        0f to Phi.BgBase.copy(alpha = 0f),
-                        0.35f to Phi.BgBase.copy(alpha = 0f),
-                        1f to Phi.BgBase,
-                    ),
+            Modifier.fillMaxSize().background(
+                // CSS 的 0deg 从下往上：底部 base 全不透明，向上 65% 处透明。
+                Brush.verticalGradient(
+                    0f to Phi.BgBase.copy(alpha = 0f),
+                    0.35f to Phi.BgBase.copy(alpha = 0f),
+                    1f to Phi.BgBase,
                 ),
+            ),
         )
         Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Phi.BgBase,
-                        0.42f to Phi.BgBase.copy(alpha = 0.55f),
-                        1f to Phi.BgBase.copy(alpha = 0f),
-                    ),
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    0f to Phi.BgBase,
+                    0.42f to Phi.BgBase.copy(alpha = 0.55f),
+                    1f to Phi.BgBase.copy(alpha = 0f),
                 ),
+            ),
         )
 
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Text(
                     entry?.name ?: "点击选择谱面",
                     color = if (entry != null) Phi.Text else Phi.TextTertiary,
-                    fontSize = 24.sp,
+                    fontSize = if (compact) 22.sp else 26.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
-                if (entry != null) {
-                    Row(
+                Spacer(Modifier.height(7.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
                         Modifier
-                            .background(Phi.BgLayer3)
+                            .background(Phi.BgRaised, RectangleShape)
                             .border(1.dp, Phi.Border2, RectangleShape)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     ) {
-                        Text(
-                            chartLevelText(entry),
-                            color = Phi.TextSecondary,
-                            fontSize = 9.sp,
-                        )
+                        Text(chartLevelText(entry), color = Phi.TextSecondary, fontSize = 11.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (entry == null) "点击选择谱面文件" else "点击更换谱面",
+                        color = if (entry == null) Phi.Accent else Phi.TextCaption,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
                 }
-                MetaRow("曲师", "—")
-                MetaRow("画师", "—")
+                Spacer(Modifier.weight(1f))
+                MetaRow("曲师", entry?.composer?.takeIf { it.isNotBlank() } ?: "—")
+                MetaRow("画师", entry?.illustrator?.takeIf { it.isNotBlank() } ?: "—")
                 MetaRow("谱师", entry?.charter?.takeIf { it.isNotBlank() } ?: "—")
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(12.dp))
+            val jacketW = if (compact) 106.dp else 200.dp
+            val jacketH = if (compact) 60.dp else 112.dp
             Column(horizontalAlignment = Alignment.End) {
                 Box(
                     Modifier
-                        .width(196.dp)
-                        .height(98.dp)
-                        .background(Phi.BgLayer3)
-                        .border(1.dp, Phi.Border1, RectangleShape),
+                        .width(jacketW)
+                        .height(jacketH)
+                        .background(Phi.BgRaised, RectangleShape)
+                        .border(1.dp, Phi.Border2, RectangleShape),
                 ) {
                     ChartJacket(entry?.illustrationPath)
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    entry?.path?.substringAfterLast('/') ?: "点击选择谱面",
+                    entry?.path?.substringAfterLast('/') ?: "未选择文件",
                     color = Phi.TextTertiary,
-                    fontSize = 8.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(jacketW),
                 )
             }
         }
     }
 }
 
-/** 横幅背景：曲绘糊成色斑，再压一层暗渐变（见 ChartHeader）。 */
+/** 横幅背景：曲绘糊成色斑（`opacity: 0.55`，见 ChartHeader）。 */
 @Composable
 private fun ChartBackdrop(path: String?) {
     var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
@@ -437,8 +303,6 @@ private fun ChartBackdrop(path: String?) {
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
-            // ChartHero.vue 的 .chart-hero__bg 是 opacity: 0.55，
-            // 再叠两层 scrim；这里必须保留 0.55，不能改成 1。
             alpha = 0.55f,
         )
     }
@@ -446,9 +310,15 @@ private fun ChartBackdrop(path: String?) {
 
 @Composable
 private fun MetaRow(key: String, value: String) {
-    Row(Modifier.height(17.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(key, color = Phi.TextDimmed, fontSize = 9.sp, modifier = Modifier.width(38.dp))
-        Text(value, color = Phi.TextSecondary, fontSize = 10.sp, maxLines = 1)
+    Row(Modifier.height(19.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(key, color = Phi.TextDimmed, fontSize = 11.sp, modifier = Modifier.width(36.dp))
+        Text(
+            value,
+            color = Phi.TextSecondary,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -471,14 +341,10 @@ private fun ChartJacket(path: String?) {
     }
 }
 
-// ───────────────────────── 分组 / 字段网格 ─────────────────────────
+// ───────────────────────── 分组 / 字段列表 ─────────────────────────
 
 /**
- * 一级分组标题 —— 桌面端 `PhiGroup.vue`。
- *
- * 特征：46px 高、整条 `--phi-interactive-hover`（8% 白）填充底、**左侧 3px 强调色竖条
- * 贯穿整个高度**、标题 1.05rem / 700 / 纯白、右侧 chevron。
- * 组与组之间不画线 —— 填充底本身就够分隔了。
+ * 一级分组标题 —— 桌面端 `PhiGroup.vue`：左侧 3 dp 强调色竖条贯穿整条标题带、7% 白填充底。
  */
 @Composable
 private fun GroupHeader(
@@ -494,51 +360,52 @@ private fun GroupHeader(
             .height(46.dp)
             .onGloballyPositioned { offsets[id] = it.boundsInParent().top.toInt() }
             .background(Phi.Hover)
-            .clickable { collapsed[id] = open },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { collapsed[id] = open },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左边那条 3dp 强调色竖条（桌面端是 `border-left: 3px solid var(--phi-accent)`，
-        // 贯穿整条标题带，不是一小段）
         Box(Modifier.width(3.dp).fillMaxHeight().background(Phi.Accent))
         Spacer(Modifier.width(12.dp))
-        Text(title, color = Phi.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = Phi.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
-        Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 11.sp)
+        Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 12.sp)
         Spacer(Modifier.width(12.dp))
     }
 }
 
 /**
- * 二级分区 —— 桌面端 `PhiSection.vue`。
- *
- * 和一级分组必须明显区分开，所以这里**没有填充底**：只有顶部一条 0.5px 细线，
- * 标题 1rem / 600 / 次级字色，前面一根 3×15 的短竖条当「子项」标记；
- * 展开后内容左侧还有一条 1px 导引竖线，把分区「挂」在这条线上。
+ * 二级分区 —— 桌面端 `PhiSection.vue`：无填充底、标题 14 sp 次级字色 + 3×16 短竖条；
+ * 展开后内容装在一块 `SURFACE_1` 的直角卡片里（DPSSimulator 的面板观感）。
  */
 @Composable
 private fun RenderSection(
     section: SectionDef,
     collapsed: MutableMap<String, Boolean>,
     offsets: MutableMap<String, Int>,
+    compact: Boolean,
 ) {
     val open = collapsed[section.id] != true
     Column(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { offsets[section.id] = it.boundsInParent().top.toInt() },
+            .onGloballyPositioned { offsets[section.id] = it.boundsInParent().top.toInt() }
+            .padding(bottom = 6.dp),
     ) {
-        // 分区之间的 0.5px 细线（第一条也画：它紧跟在分组标题带下面，正好是分界）
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(40.dp)
-                .clickable { collapsed[section.id] = open }
-                .padding(horizontal = 8.dp),
+                .height(44.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { collapsed[section.id] = open }
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(3.dp).height(15.dp).background(Phi.Border4))
-            Spacer(Modifier.width(8.dp))
+            Box(Modifier.width(3.dp).height(16.dp).background(Phi.Border4))
+            Spacer(Modifier.width(9.dp))
             Text(
                 section.title,
                 color = Phi.TextSecondary,
@@ -546,100 +413,88 @@ private fun RenderSection(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.weight(1f))
-            Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 10.sp)
+            Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 11.sp)
         }
         if (open) {
-            Row(Modifier.fillMaxWidth()) {
-                // 内容左侧那条导引竖线（桌面端挂在 `.phi-section__body::before`）
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
-                FieldGrid(section.fields)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Phi.BgSurface, RectangleShape)
+                    .border(1.dp, Phi.Border2, RectangleShape),
+            ) {
+                FieldGrid(section.fields, compact)
             }
         }
     }
 }
 
-/**
- * 三列网格：字段按「从左到右、再换行」排列，和桌面端 `.cfg-grid` 一致。
- *
- * 栏与栏之间那两条 1px 竖线是这个版式的骨架（桌面端是 `.cfg-grid::before/::after`，
- * 落在 1/3 与 2/3 处）。占满整行的字段（文件名格式 / 资源包路径 / 水印）会把网格
- * 打断成前后两块 —— 桌面端靠 `:not(:has(...))` 去掉整行网格的竖线，这里用「分块」
- * 达到同样的效果：长输入框里不会横穿一条线。
- */
+/** 长输入框独占一整行（在宽屏多列网格里会打断分块）。 */
 private val wideKeys = setOf("fileNameFormat", "resPackPath", "watermark")
 
+/**
+ * 字段列表：窄屏单列（DPSSimulator 设置页那种「左标签、右控件」的列表行），
+ * 宽屏按内容宽度排 2~3 列（桌面端 `.cfg-grid`），整行的长字段单独占一行。
+ */
 @Composable
-private fun FieldGrid(fields: List<FieldDef>) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-        var i = 0
-        while (i < fields.size) {
-            if (fields[i].key in wideKeys) {
-                FieldCell(fields[i], Modifier.fillMaxWidth())
-                i += 1
-                continue
-            }
-            val run = ArrayList<FieldDef>()
-            while (i < fields.size && fields[i].key !in wideKeys) {
-                run += fields[i]
-                i += 1
-            }
-            GridBlock(run)
+private fun FieldGrid(fields: List<FieldDef>, compact: Boolean) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = when {
+            compact -> 1
+            maxWidth >= 860.dp -> 3
+            maxWidth >= 520.dp -> 2
+            else -> 1
         }
-    }
-}
-
-/** 一块连续的三列网格（外面那两条栏间竖线画在这里）。 */
-@Composable
-private fun GridBlock(fields: List<FieldDef>) {
-    val drawRules = fields.size > 1
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .drawWithContent {
-                drawContent()
-                if (!drawRules) return@drawWithContent
-                val stroke = 1f
-                val color = Phi.Border2
-                val x1 = size.width / 3f
-                val x2 = size.width * 2f / 3f
-                drawLine(color, Offset(x1, 0f), Offset(x1, size.height), stroke)
-                drawLine(color, Offset(x2, 0f), Offset(x2, size.height), stroke)
-            },
-    ) {
-        var rowStart = 0
-        while (rowStart < fields.size) {
-            val rowFields = fields.subList(rowStart, minOf(rowStart + 3, fields.size))
-            Row(Modifier.fillMaxWidth()) {
-                repeat(3) { slot ->
-                    val f = rowFields.getOrNull(slot)
-                    if (f != null) {
-                        FieldCell(f, Modifier.weight(1f))
-                    } else {
-                        Spacer(Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            var i = 0
+            var first = true
+            while (i < fields.size) {
+                if (fields[i].key in wideKeys || columns == 1) {
+                    if (!first) DprHairline(Modifier.background(Phi.Border1))
+                    first = false
+                    FieldRow(fields[i], Modifier.fillMaxWidth(), compact)
+                    i += 1
+                    continue
+                }
+                // 连续的普通字段按 columns 分块
+                val run = ArrayList<FieldDef>()
+                while (i < fields.size && fields[i].key !in wideKeys) {
+                    run += fields[i]
+                    i += 1
+                }
+                run.chunked(columns).forEach { row ->
+                    if (!first) DprHairline(Modifier.background(Phi.Border1))
+                    first = false
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { f -> FieldRow(f, Modifier.weight(1f), compact) }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
-            rowStart += 3
         }
     }
 }
 
 @Composable
-private fun FieldCell(field: FieldDef, modifier: Modifier) {
-    // 「文件名格式」这种长标签的字段压窄标签区，把宽度让给输入框。
-    val labelWidth = if (field.key in wideKeys) 58.dp else 84.dp
+private fun FieldRow(field: FieldDef, modifier: Modifier, compact: Boolean) {
     Row(
-        modifier.height(32.dp).padding(end = 10.dp),
+        modifier.heightIn(min = if (compact) 48.dp else 44.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             field.label,
-            modifier = Modifier.width(labelWidth),
+            modifier = Modifier.weight(1f),
             color = Phi.TextSecondary,
-            fontSize = 10.sp,
+            fontSize = 13.sp,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Box(Modifier.weight(1f)) { FieldControl(field) }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier.width(if (compact) 152.dp else 164.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            FieldControl(field)
+        }
     }
 }
 
@@ -661,68 +516,24 @@ private fun FieldControl(field: FieldDef) {
         ResPackField(value) { commit(it) }
         return
     }
-    when (val type = field.type) {
+    when (field.type) {
         FieldType.Switch -> TogglePair(value == "true", onChange = { commit(it) })
-        is FieldType.Options -> {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .background(Phi.BgLayer3)
-                        .border(1.dp, Phi.Border1, RectangleShape)
-                        .clickable { expanded = true }
-                        .padding(horizontal = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(value, modifier = Modifier.weight(1f), color = Phi.Text, fontSize = 10.sp, maxLines = 1)
-                    Text("▾", color = Phi.TextDimmed, fontSize = 8.sp)
-                }
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = { expanded = false },
-                    modifier = Modifier.background(Phi.BgLayer2).border(1.dp, Phi.Border2, RectangleShape),
-                ) {
-                    type.items.forEach { item ->
-                        DropdownMenuItem(
-                            text = { Text(item, color = Phi.Text, fontSize = 11.sp) },
-                            onClick = { commit(item); expanded = false },
-                        )
-                    }
-                }
-            }
-        }
-        FieldType.Number, FieldType.Time, FieldType.Text, FieldType.Color -> {
-            // 自绘输入框：Material3 的 OutlinedTextField 最小高度 56dp，压到 24dp 会裁字。
-            androidx.compose.foundation.text.BasicTextField(
-                value = value,
-                onValueChange = { raw ->
-                    val v = if (type == FieldType.Number || type == FieldType.Time) {
-                        raw.toLongOrNull() ?: raw.toDoubleOrNull() ?: raw
-                    } else raw
-                    commit(v)
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (type == FieldType.Number || type == FieldType.Time) KeyboardType.Number else KeyboardType.Text,
-                ),
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 10.sp, color = Phi.Text),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Phi.Accent),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { inner ->
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(24.dp)
-                            .background(Phi.BgLayer3)
-                            .border(1.dp, Phi.Border1, RectangleShape)
-                            .padding(horizontal = 7.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) { inner() }
-                },
-            )
-        }
+        is FieldType.Options -> DprDropdown(
+            current = value,
+            options = field.type.items,
+            onPick = { commit(it) },
+        )
+        FieldType.Number, FieldType.Time, FieldType.Text, FieldType.Color -> DprTextField(
+            value = value,
+            onValueChange = { raw ->
+                val v = if (field.type == FieldType.Number || field.type == FieldType.Time) {
+                    raw.toLongOrNull() ?: raw.toDoubleOrNull() ?: raw
+                } else raw
+                commit(v)
+            },
+            numeric = field.type == FieldType.Number || field.type == FieldType.Time,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -750,124 +561,52 @@ private fun ResPackField(current: String, onPick: (String) -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(24.dp)
-                .background(Phi.BgLayer3)
-                .border(1.dp, Phi.Border1, RectangleShape)
-                .clickable { expanded = true }
-                .padding(horizontal = 7.dp),
+                .height(36.dp)
+                .background(Phi.BgSurface)
+                .border(1.dp, Phi.Border3, RectangleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { expanded = true }
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, modifier = Modifier.weight(1f), color = Phi.Text, fontSize = 10.sp, maxLines = 1)
-            Text("▾", color = Phi.TextDimmed, fontSize = 8.sp)
+            Text(
+                label,
+                modifier = Modifier.weight(1f),
+                color = Phi.Text,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text("▾", color = Phi.TextDimmed, fontSize = 10.sp)
         }
-        DropdownMenu(
+        androidx.compose.material3.DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Phi.BgLayer2).border(1.dp, Phi.Border2, RectangleShape),
+            modifier = Modifier.background(Phi.BgRaised).border(1.dp, Phi.Border2, RectangleShape),
         ) {
-            DropdownMenuItem(
-                text = { Text("[默认]  内置皮肤", color = Phi.Text, fontSize = 11.sp) },
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("[默认]  内置皮肤", color = Phi.Text, fontSize = 13.sp) },
                 onClick = { onPick("[默认]"); expanded = false },
             )
             packs.forEach { pack ->
-                DropdownMenuItem(
+                androidx.compose.material3.DropdownMenuItem(
                     text = {
                         Column {
-                            Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 11.sp)
-                            Text(pack.name, color = Phi.TextDimmed, fontSize = 9.sp)
+                            Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 13.sp)
+                            Text(pack.name, color = Phi.TextDimmed, fontSize = 10.sp)
                         }
                     },
                     onClick = { onPick(pack.path); expanded = false },
                 )
             }
             if (packs.isEmpty()) {
-                DropdownMenuItem(
-                    text = { Text("appendant/ 里还没有皮肤包，去「设置 → 资源包」导入", color = Phi.TextDimmed, fontSize = 10.sp) },
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("appendant/ 里还没有皮肤包，去「设置 → 资源包」导入", color = Phi.TextDimmed, fontSize = 11.sp) },
                     onClick = { expanded = false },
                 )
             }
-        }
-    }
-}
-
-/**
- * 原版开关：桌面端 `design/config.css` 的 `.cfg-switch`。
- *
- * 它不是「两个分开的小方块」，而是**一个整体**：一圈 `--phi-border-l3` 外框、
- * 左右各占一半、中间一条 `--phi-border-l2` 分界线、直角、无滑块；
- * **灰底只给选中的那一格**（`--phi-interactive-active`），另一格保持透明。
- * 记号只有被选中那半边保留语义色（开 = 绿勾、关 = 红叉），另一半是 caption 灰。
- *
- * 桌面端是 96×42（对齐 Vuetify 的 40px 输入框）；这里按行高 24dp 等比缩到 56×24，
- * 保证和同一行的输入框一样高。
- */
-@Composable
-fun TogglePair(
-    on: Boolean,
-    onChange: (Boolean) -> Unit,
-    width: Dp = 56.dp,
-    height: Dp = 24.dp,
-) {
-    Row(
-        Modifier
-            .width(width)
-            .height(height)
-            .border(1.dp, Phi.Border3, RectangleShape),
-    ) {
-        SwitchCell("✓", on, Phi.SwitchOn, Modifier.weight(1f)) { onChange(true) }
-        // 两格中间那条分界线（桌面端 `.cfg-switch__opt--no` 的 border-left）
-        Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
-        SwitchCell("×", !on, Phi.SwitchOff, Modifier.weight(1f)) { onChange(false) }
-    }
-}
-
-@Composable
-private fun SwitchCell(
-    mark: String,
-    selected: Boolean,
-    markColor: Color,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier
-            .fillMaxHeight()
-            .background(if (selected) Phi.Active else Color.Transparent)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(mark, color = if (selected) markColor else Phi.TextCaption, fontSize = 11.sp)
-    }
-}
-
-/** 「批量 / 任务」等页面的公共外壳（顶栏 + 标题 + 空状态）。 */
-@Composable
-fun PlaceholderScreen(title: String, activeTab: String, message: String, onTab: (String) -> Unit) {
-    Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        Row(
-            Modifier.fillMaxWidth().height(34.dp).background(Phi.NavFill),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Spacer(Modifier.width(10.dp))
-            Text("DPRecorder  v1.4.0", color = Phi.Text, fontSize = 12.sp)
-            Spacer(Modifier.weight(1f))
-            listOf("渲染", "批量", "任务", "设置").forEach { tab ->
-                Text(
-                    tab,
-                    color = if (tab == activeTab) Phi.Accent else Phi.TextDimmed,
-                    fontSize = 10.sp,
-                    modifier = Modifier.clickable { onTab(tab) }.padding(horizontal = 8.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-        }
-        Box(Modifier.fillMaxSize().padding(24.dp)) {
-            Text(title, color = Phi.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(message, modifier = Modifier.align(Alignment.Center), color = Phi.TextDimmed, fontSize = 12.sp)
         }
     }
 }

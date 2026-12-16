@@ -117,17 +117,17 @@ fun PhiDialog(
                     title,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 26.dp, end = 26.dp, top = 20.dp, bottom = 10.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 12.dp),
                     color = Phi.Text,
-                    fontSize = 20.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Normal,
-                    lineHeight = 26.sp,
+                    lineHeight = 25.sp,
                     textAlign = TextAlign.Center,
                 )
-                Column(Modifier.padding(horizontal = 26.dp), content = content)
-                Spacer(Modifier.height(10.dp))
+                Column(Modifier.padding(horizontal = 24.dp), content = content)
+                Spacer(Modifier.height(12.dp))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                     content = actions,
@@ -146,7 +146,7 @@ fun PhiDialogButton(
 ) {
     Box(
         Modifier
-            .height(36.dp)
+            .height(44.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -157,9 +157,9 @@ fun PhiDialogButton(
     ) {
         Text(
             text,
-            color = Phi.Text,
-            fontSize = 13.sp,
-            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
+            color = if (primary) Phi.Accent else Phi.Text,
+            fontSize = 14.sp,
+            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
         )
     }
 }
@@ -175,8 +175,8 @@ fun PhiDialogLine(text: String, dim: Boolean = true) {
     Text(
         text,
         color = if (dim) Phi.TextSecondary else Phi.Text,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
     )
 }
 
@@ -195,7 +195,7 @@ fun PhiSegmented(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth().height(32.dp).border(1.dp, Phi.Border3, RectangleShape)) {
+    Row(modifier.fillMaxWidth().height(38.dp).border(1.dp, Phi.Border3, RectangleShape)) {
         options.forEachIndexed { index, label ->
             if (index > 0) {
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
@@ -215,7 +215,7 @@ fun PhiSegmented(
                 Text(
                     label,
                     color = if (on) Phi.Text else Phi.TextTertiary,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                 )
             }
@@ -226,7 +226,7 @@ fun PhiSegmented(
 /** 弹窗里的小节标题（「分辨率」「帧率」）—— 桌面端配置项名的次级字色。 */
 @Composable
 fun PhiDialogLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier = modifier, color = Phi.TextTertiary, fontSize = 11.sp)
+    Text(text, modifier = modifier, color = Phi.TextTertiary, fontSize = 12.sp)
 }
 
 /**
@@ -235,7 +235,7 @@ fun PhiDialogLabel(text: String, modifier: Modifier = Modifier) {
  */
 @Composable
 fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(3.dp).background(Phi.Border2)) {
+    Box(modifier.fillMaxWidth().height(4.dp).background(Phi.Border2)) {
         Box(
             Modifier
                 .fillMaxWidth(progress.coerceIn(0f, 1f))

@@ -38,6 +38,12 @@ object Phi {
     val BgLayer2 = Color(0xFF2C2C2E)
     /** 层级 3（`--phi-bg-layer-3`，bluish-800 `#353638`）。 */
     val BgLayer3 = Color(0xFF353638)
+    /** 面板 / 卡片底色（DPSSimulator `theme::SURFACE_1`，`#1e1e20`）：在页面底上叠约 4% 白。 */
+    val BgSurface = Color(0xFF1E1E20)
+    /** 抬一层的分组标题条 / 选中项（DPSSimulator `theme::SURFACE_2`，`#272729`）。 */
+    val BgRaised = Color(0xFF272729)
+    /** 悬浮强调底（选中 tab 的淡强调色底）。 */
+    val AccentSoft = Color(0x1F7AAAFF)
 
     // ── 侧栏（--phi-nav-*）──
     /** 侧栏底色（`--phi-nav-fill`，bluish-900 `#1b1b1c`）。 */

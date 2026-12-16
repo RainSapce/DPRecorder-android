@@ -127,28 +127,3 @@ private fun ActionCard(
         )
     }
 }
-
-/**
- * φ 标记：一个圆加一条竖线，和启动图标同一个形状。
- *
- * 用 Canvas 直接画而不是贴图，是为了在任何缩放下都保持细笔画的锐利 —— 这正是
- * MIUIx 那套线性图标的做法。
- */
-@Composable
-fun PhiMark(size: androidx.compose.ui.unit.Dp, color: Color) {
-    Canvas(Modifier.size(size)) {
-        val s = this.size.minDimension
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val r = s * 0.235f
-        val stroke = s * 0.075f
-        drawCircle(color = color, radius = r, center = Offset(cx, cy), style = Stroke(width = stroke))
-        drawLine(
-            color = color,
-            start = Offset(cx, cy - s * 0.44f),
-            end = Offset(cx, cy + s * 0.44f),
-            strokeWidth = stroke,
-            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-        )
-    }
-}

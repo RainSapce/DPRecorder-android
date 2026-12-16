@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,16 +125,12 @@ fun MalodyImportScreen(
         else open(copied.absolutePath)
     }
 
-    Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        DprTopBarTabs(Part.Editor, onTab)
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            EditorRail("Malody 导入", onTab)
-
-            Column(
-                Modifier.weight(1f).fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+    DprScaffold(part = Part.Editor, activeTab = "Malody 导入", onTab = onTab) { compact ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = if (compact) 12.dp else 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 // ── 输入 ──
                 SectionBar("输入")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,12 +141,12 @@ fun MalodyImportScreen(
                 inputPath?.let {
                     Text(
                         it.substringAfterLast('/'),
-                        color = Phi.TextSecondary, fontSize = 10.sp,
+                        color = Phi.TextSecondary, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
                 message?.let {
-                    Text(it, color = Phi.Accent, fontSize = 10.sp)
+                    Text(it, color = Phi.Accent, fontSize = 12.sp)
                 }
 
                 // ── 包内的谱面 ──
@@ -159,27 +156,27 @@ fun MalodyImportScreen(
                     p.charts.forEachIndexed { i, entry ->
                         val active = i == selectedIndex
                         Row(
-                            Modifier.fillMaxWidth().height(40.dp)
-                                .background(if (active) Phi.BgLayer2 else Phi.BgLayer1)
-                                .border(1.dp, if (active) Phi.Accent else Phi.Border3, RectangleShape)
+                            Modifier.fillMaxWidth().heightIn(min = 58.dp)
+                                .background(if (active) Phi.BgRaised else Phi.BgSurface)
+                                .border(1.dp, if (active) Phi.Accent else Phi.Border2, RectangleShape)
                                 .clickable { selectedIndex = i }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     "${entry.title}  [${entry.version}]",
-                                    color = Phi.Text, fontSize = 11.sp,
+                                    color = Phi.Text, fontSize = 14.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "${entry.modeName}${if (entry.column > 0) " ${entry.column}K" else ""}" +
                                         "  ·  ${entry.notes} 键  ·  ${"%.0f".format(entry.duration)}s  ·  BPM ${"%.0f".format(entry.bpm)}",
-                                    color = Phi.TextCaption, fontSize = 9.sp,
+                                    color = Phi.TextCaption, fontSize = 11.sp,
                                 )
                             }
                             if (entry.mode != 0 && entry.mode != 7) {
-                                Text("不支持", color = Color(0xFFE07076), fontSize = 9.sp)
+                                Text("不支持", color = Phi.Error, fontSize = 11.sp)
                             }
                         }
                     }
@@ -237,17 +234,17 @@ fun MalodyImportScreen(
                 Spacer(Modifier.height(6.dp))
                 SectionBar("输出")
                 if (outputs.isEmpty()) {
-                    Text("转换过的谱面会出现在这里", color = Phi.TextDimmed, fontSize = 10.sp)
+                    Text("转换过的谱面会出现在这里", color = Phi.TextTertiary, fontSize = 13.sp)
                 } else {
                     outputs.forEach { f ->
                         Row(
-                            Modifier.fillMaxWidth().height(32.dp).background(Phi.BgLayer1)
-                                .border(1.dp, Phi.Border3, RectangleShape).padding(horizontal = 10.dp),
+                            Modifier.fillMaxWidth().height(50.dp).background(Phi.BgSurface)
+                                .border(1.dp, Phi.Border2, RectangleShape).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(f.name, color = Phi.Text, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(f.name, color = Phi.Text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "删除", color = Color(0xFFE07076), fontSize = 10.sp,
+                                "删除", color = Phi.Error, fontSize = 12.sp,
                                 modifier = Modifier.clickable {
                                     f.delete()
                                     scope.launch { refreshOutputs() }
@@ -256,8 +253,7 @@ fun MalodyImportScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-            }
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -304,50 +300,31 @@ private data class MalodyEntry(
 @Composable
 private fun SectionBar(title: String) {
     Row(
-        Modifier.fillMaxWidth().height(30.dp).background(Phi.BgLayer2)
-            .border(1.dp, Phi.Border3, RectangleShape).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().height(38.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = Phi.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Box(Modifier.width(3.dp).height(16.dp).background(Phi.Accent))
+        Spacer(Modifier.width(9.dp))
+        Text(title, color = Phi.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun ParamGrid(items: List<Pair<String, Pair<String, (String) -> Unit>>>) {
     Column(
-        Modifier.fillMaxWidth().background(Phi.BgLayer1)
-            .border(1.dp, Phi.Border3, RectangleShape).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().background(Phi.BgSurface, RectangleShape)
+            .border(1.dp, Phi.Border2, RectangleShape).padding(vertical = 2.dp),
     ) {
-        items.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth()) {
-                row.forEach { (label, pair) ->
-                    Row(
-                        Modifier.weight(1f).height(26.dp).padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(label, color = Phi.TextTertiary, fontSize = 9.sp, modifier = Modifier.width(72.dp))
-                        var text by remember(pair.first) { mutableStateOf(pair.first) }
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = text,
-                            onValueChange = { text = it; pair.second(it) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 10.sp, color = Phi.Text),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Phi.Accent),
-                            modifier = Modifier.weight(1f),
-                            decorationBox = { inner ->
-                                Box(
-                                    Modifier.fillMaxWidth().height(24.dp).background(Phi.BgLayer3)
-                                        .border(1.dp, Phi.Border1, RectangleShape)
-                                        .padding(horizontal = 7.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) { inner() }
-                            },
-                        )
-                    }
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+        items.forEachIndexed { index, (label, pair) ->
+            if (index > 0) DprHairline(Modifier.background(Phi.Border1))
+            DprFieldRow(label) {
+                var text by remember(pair.first) { mutableStateOf(pair.first) }
+                DprTextField(
+                    value = text,
+                    onValueChange = { text = it; pair.second(it) },
+                    numeric = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

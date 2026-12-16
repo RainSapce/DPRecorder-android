@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -309,27 +310,30 @@ fun ChartModScreen(
     }
 
 
-    Column(Modifier.fillMaxSize().background(Phi.BgBase)) {
-        DprTopBarTabs(Part.Editor, onTab)
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            // ── 左栏：Editor 的四个页面 ──
-            Column(
-                Modifier.width(178.dp).fillMaxSize().background(Phi.NavFill).padding(vertical = 6.dp),
-            ) {
-                Part.Editor.nav.forEach { label ->
-                    RailRow(label, label == "谱面修改") { onTab(label) }
+    DprScaffold(
+        part = Part.Editor,
+        activeTab = "谱面修改",
+        onTab = onTab,
+        bottomBar = {
+            Column(Modifier.fillMaxWidth().background(Phi.BgPage)) {
+                DprHairline(Modifier.background(Phi.Border3))
+                Row(
+                    Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已选 ${selected.size} 张", color = Phi.TextTertiary, fontSize = 12.sp)
+                    Spacer(Modifier.weight(1f))
+                    DprButton("生成谱面", { generate() }, accent = true, enabled = canGenerate())
                 }
-                Spacer(Modifier.weight(1f))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Phi.Border1))
-                RailRow("设置", false) { onTab("设置") }
             }
-
-            // ── 内容区 ──
-            Column(
-                Modifier.weight(1f).fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+        },
+    ) { compact ->
+        // ── 内容区 ──
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = if (compact) 12.dp else 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 // 1) 谱面
                 SectionHeader("谱面${if (charts.isEmpty()) "" else "（${charts.size}）"}", listOpen) { listOpen = !listOpen }
                 if (listOpen) {
@@ -337,13 +341,13 @@ fun ChartModScreen(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DprButton("＋ 选择谱面", {
+                        DprButton("选择谱面", {
                             picker.launch(arrayOf("*/*"))
                         }, accent = charts.isEmpty())
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (charts.isEmpty()) "选 .pez / .zip，可多选" else "已勾 ${selected.size} / ${charts.size}",
-                            color = Phi.TextCaption, fontSize = 9.sp,
+                            color = Phi.TextCaption, fontSize = 12.sp,
                         )
                     }
                     if (charts.isNotEmpty()) {
@@ -420,7 +424,7 @@ fun ChartModScreen(
                 if (outputs.isEmpty()) {
                     Text(
                         "生成过的谱面会出现在这里",
-                        color = Phi.TextDimmed, fontSize = 10.sp,
+                        color = Phi.TextTertiary, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
                 } else {
@@ -433,25 +437,10 @@ fun ChartModScreen(
                 }
 
                 info?.let {
-                    Text(it, color = Phi.Accent, fontSize = 10.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(it, color = Phi.Accent, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
                 }
                 Spacer(Modifier.height(10.dp))
             }
-        }
-
-        // ── 贴底操作条 ──
-        Row(
-            Modifier.fillMaxWidth().height(40.dp).background(Phi.NavFill)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "已选 ${selected.size} 张",
-                color = Phi.TextTertiary, fontSize = 10.sp,
-            )
-            Spacer(Modifier.weight(1f))
-            DprButton("生成谱面", { generate() }, accent = true, enabled = canGenerate())
-        }
     }
 }
 
@@ -505,12 +494,12 @@ private fun RailRow(label: String, active: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SectionHeader(title: String, open: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(34.dp).clickable { onClick() },
+        Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 4.dp).clickable { onClick() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(3.dp).height(14.dp).background(Phi.Accent))
+        Box(Modifier.width(3.dp).height(18.dp).background(Phi.Accent))
         Spacer(Modifier.width(8.dp))
-        Text(title, color = Phi.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = Phi.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
         Text(if (open) "▴" else "▾", color = Phi.TextDimmed, fontSize = 10.sp)
     }
@@ -519,11 +508,11 @@ private fun SectionHeader(title: String, open: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SubHeader(title: String) {
     Row(
-        Modifier.fillMaxWidth().height(28.dp).background(Phi.BgLayer2)
-            .border(1.dp, Phi.Border3, RectangleShape).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().height(38.dp).background(Phi.BgRaised)
+            .border(1.dp, Phi.Border2, RectangleShape).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = Phi.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(title, color = Phi.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -547,24 +536,24 @@ private fun ModRow(
     var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().height(30.dp),
+            Modifier.fillMaxWidth().height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TogglePair(on, onChange = onToggle)
             Spacer(Modifier.width(10.dp))
             badge?.let {
                 Box(
-                    Modifier.size(16.dp).background(Phi.Accent, RectangleShape),
+                    Modifier.size(20.dp).background(Phi.Accent, RectangleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("$it", color = Color.White, fontSize = 9.sp)
+                    Text("$it", color = Color.White, fontSize = 11.sp)
                 }
                 Spacer(Modifier.width(6.dp))
             }
             Text(
                 label,
                 color = if (on) Phi.Text else Phi.TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 14.sp,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -572,16 +561,16 @@ private fun ModRow(
             if (expandable) {
                 Text(
                     if (open) "▴" else "▾",
-                    color = Phi.TextDimmed,
-                    fontSize = 10.sp,
-                    modifier = Modifier.clickable { open = !open }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = Phi.TextTertiary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 )
             }
         }
         if (expandable && open) {
             Column(
-                Modifier.fillMaxWidth().padding(start = 64.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                Modifier.fillMaxWidth().padding(start = 76.dp, bottom = 6.dp, top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 params.chunked(2).forEach { pair ->
                     Row(Modifier.fillMaxWidth()) {
@@ -612,14 +601,14 @@ private fun ParamCell(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.height(26.dp).padding(end = 10.dp),
+        modifier.heightIn(min = 44.dp).padding(end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             spec.label,
             color = if (disabled) Phi.TextDimmed else Phi.TextTertiary,
-            fontSize = 9.sp,
-            modifier = Modifier.width(68.dp),
+            fontSize = 12.sp,
+            modifier = Modifier.width(78.dp),
             maxLines = 1,
         )
         Box(Modifier.weight(1f)) {
@@ -638,15 +627,15 @@ private fun OptionField(current: String, options: List<String>, disabled: Boolea
     var expanded by remember { mutableStateOf(false) }
     Box {
         Row(
-            Modifier.fillMaxWidth().height(24.dp)
-                .background(if (disabled) Phi.BgLayer1 else Phi.BgLayer3)
-                .border(1.dp, Phi.Border1, RectangleShape)
+            Modifier.fillMaxWidth().height(36.dp)
+                .background(if (disabled) Phi.BgLayer1 else Phi.BgSurface)
+                .border(1.dp, Phi.Border3, RectangleShape)
                 .clickable(enabled = !disabled) { expanded = true }
-                .padding(horizontal = 7.dp),
+                .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(current, Modifier.weight(1f), color = if (disabled) Phi.TextDimmed else Phi.Text, fontSize = 10.sp, maxLines = 1)
-            Text("▾", color = Phi.TextDimmed, fontSize = 8.sp)
+            Text(current, Modifier.weight(1f), color = if (disabled) Phi.TextDimmed else Phi.Text, fontSize = 12.sp, maxLines = 1)
+            Text("▾", color = Phi.TextDimmed, fontSize = 10.sp)
         }
         DropdownMenu(
             expanded = expanded,
@@ -677,17 +666,17 @@ private fun NumberField(initial: String, disabled: Boolean, onChange: (Any) -> U
         enabled = !disabled,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         textStyle = androidx.compose.ui.text.TextStyle(
-            fontSize = 10.sp,
+            fontSize = 13.sp,
             color = if (disabled) Phi.TextDimmed else Phi.Text,
         ),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(Phi.Accent),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(
-                Modifier.fillMaxWidth().height(24.dp)
-                    .background(if (disabled) Phi.BgLayer1 else Phi.BgLayer3)
-                    .border(1.dp, Phi.Border1, RectangleShape)
-                    .padding(horizontal = 7.dp),
+                Modifier.fillMaxWidth().height(36.dp)
+                    .background(if (disabled) Phi.BgLayer1 else Phi.BgSurface)
+                    .border(1.dp, Phi.Border3, RectangleShape)
+                    .padding(horizontal = 9.dp),
                 contentAlignment = Alignment.CenterStart,
             ) { inner() }
         },
@@ -708,47 +697,47 @@ private fun ChartPickList(
             .border(1.dp, Phi.Border3, RectangleShape),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 10.dp),
+            Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("勾选要修改的谱面（勾几张生成几张）", color = Phi.TextTertiary, fontSize = 9.sp, modifier = Modifier.weight(1f))
+            Text("勾选要修改的谱面（勾几张生成几张）", color = Phi.TextTertiary, fontSize = 12.sp, modifier = Modifier.weight(1f))
             Text(
                 if (selected.size == charts.size && charts.isNotEmpty()) "全不选" else "全选",
-                color = Phi.Accent, fontSize = 10.sp,
-                modifier = Modifier.clickable { onAll() }.padding(4.dp),
+                color = Phi.Accent, fontSize = 13.sp,
+                modifier = Modifier.clickable { onAll() }.padding(8.dp),
             )
         }
         if (charts.isEmpty()) {
             Text(
                 "还没有谱面，先去「渲染 → 渲染」页导入",
-                color = Phi.TextDimmed, fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
+                color = Phi.TextTertiary, fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
             )
         }
         charts.take(30).forEach { entry ->
             val checked = entry.path in selected
             Row(
-                Modifier.fillMaxWidth().height(34.dp)
-                    .background(if (checked) Phi.BgLayer2 else Color.Transparent)
+                Modifier.fillMaxWidth().height(54.dp)
+                    .background(if (checked) Phi.BgRaised else Color.Transparent)
                     .clickable { onToggle(entry.path) }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(14.dp)
+                    Modifier.size(18.dp)
                         .background(if (checked) Phi.Accent else Color.Transparent, RectangleShape)
                         .border(1.dp, if (checked) Phi.Accent else Phi.Border3, RectangleShape),
                     contentAlignment = Alignment.Center,
-                ) { if (checked) Text("✓", color = Color.White, fontSize = 9.sp) }
+                ) { if (checked) Text("✓", color = Color.White, fontSize = 11.sp) }
                 Spacer(Modifier.width(10.dp))
-                CoverImage(entry.illustrationPath, Modifier.size(24.dp))
+                CoverImage(entry.illustrationPath, Modifier.size(34.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    entry.name, color = Phi.Text, fontSize = 11.sp,
+                    entry.name, color = Phi.Text, fontSize = 14.sp,
                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    chartLevelText(entry), color = Phi.TextTertiary, fontSize = 9.sp,
+                    chartLevelText(entry), color = Phi.TextTertiary, fontSize = 12.sp,
                 )
             }
         }
@@ -766,13 +755,13 @@ private fun ChartPickList(
 @Composable
 private fun OutputRow(dir: File, onDelete: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(34.dp).background(Phi.BgLayer1)
-            .border(1.dp, Phi.Border3, RectangleShape).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().height(50.dp).background(Phi.BgSurface)
+            .border(1.dp, Phi.Border2, RectangleShape).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(dir.name, color = Phi.Text, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(dir.name, color = Phi.Text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            "删除", color = Color(0xFFE07076), fontSize = 10.sp,
+            "删除", color = Phi.Error, fontSize = 12.sp,
             modifier = Modifier.clickable {
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) { dir.deleteRecursively() }
                 onDelete()

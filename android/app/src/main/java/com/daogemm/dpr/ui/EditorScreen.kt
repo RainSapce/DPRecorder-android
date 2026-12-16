@@ -178,21 +178,21 @@ private fun EditorTitleBar(
     onExport: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().height(40.dp).background(Phi.NavFill).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().height(52.dp).background(Phi.NavFill).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(12.dp).background(Phi.Accent, RectangleShape))
-        Spacer(Modifier.width(8.dp))
+        Box(Modifier.size(14.dp).background(Phi.Accent, RectangleShape))
+        Spacer(Modifier.width(10.dp))
         Text(
             draft.name.ifBlank { "未命名草稿" },
-            color = Phi.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = Phi.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp),
         )
         Spacer(Modifier.width(10.dp))
         Text(
             status ?: draft.dir,
             color = if (status != null) Phi.Accent else Phi.TextCaption,
-            fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(8.dp))
@@ -216,7 +216,7 @@ private fun SidePanel(
     var tab by remember { mutableStateOf(PanelTab.Media) }
 
     Column(Modifier.width(196.dp).fillMaxHeight().background(Phi.BgLayer1)) {
-        Row(Modifier.fillMaxWidth().height(30.dp)) {
+        Row(Modifier.fillMaxWidth().height(44.dp)) {
             PanelTab.entries.forEach { item ->
                 val active = item == tab
                 Box(
@@ -228,7 +228,7 @@ private fun SidePanel(
                     Text(
                         item.label,
                         color = if (active) Phi.Text else Phi.TextTertiary,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
