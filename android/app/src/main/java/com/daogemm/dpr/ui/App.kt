@@ -454,6 +454,15 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                     )
                     is Route.Play -> Unit
                 }
+
+                // 浮动渲染任务条：和页面同处一层，右下角 align。不额外盖全屏 Box，
+                // 否则那层会参与命中测试、吃掉整个内容区的触摸（列表滑不动 / 点不动）。
+                RenderTaskStrip(
+                    queue = exportQueue,
+                    widthFraction = GameSettings.load(context).stripWidth / 100f,
+                    onOpenTasks = { route = Route.Tasks },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd),
+                )
                 }
             }
         }
@@ -486,16 +495,6 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         )
     }
 
-    // 浮动渲染任务条：挂在根层、右下角，非游玩页可见；点它跳到「任务」页。
-    if (route !is Route.Play) {
-        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
-            RenderTaskStrip(
-                queue = exportQueue,
-                widthFraction = GameSettings.load(context).stripWidth / 100f,
-                onOpenTasks = { route = Route.Tasks },
-            )
-        }
-    }
 }
 
 /** 除游玩页之外的通用底色（与引擎主题同一份 `--phi-bg-page`）。 */

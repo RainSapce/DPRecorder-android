@@ -246,6 +246,10 @@ object RenderConfigData {
             ),
         )),
         SectionDef("sec-block-area", "噪域", listOf(
+            // 手机模式（仿 Phira-Pro）：默认开低开销噪域，只画纯色块，不跑每帧 CPU 掩码栅格化
+            // 与 uScene 场景拷贝 —— 那套是给 PC 设计的，手机上触发触摸时掉帧。导出时单独关掉，
+            // 保留完整着色器以还原 Phigros 原版观感。
+            FieldDef.sw("blockAreaSimple", "低性能噪域（手机模式）", true),
             FieldDef.sw("blockAreaNoiseBlotch", "噪声斑点", true),
             FieldDef.sw("blockAreaDistort", "噪域扭曲", true),
             FieldDef.sw("blockAreaSpark", "噪域火花", true),
@@ -701,6 +705,9 @@ object RenderConfigData {
         val out = JSONObject(toEngineJson())
         out.put("autoplay", true)
         out.put("interactive", false)
+        // 导出是离线渲染，没有触摸延迟问题；关掉手机低开销模式，用完整着色器
+        // 还原 Phigros 原版噪域观感（噪点 / 描边 / 火花）。
+        out.put("blockAreaSimple", false)
         return out.toString()
     }
 

@@ -80,7 +80,12 @@ fun ExportDialog(
  * 宽度按设置里的「任务条宽度」百分比。
  */
 @Composable
-fun RenderTaskStrip(queue: ExportQueue, widthFraction: Float, onOpenTasks: () -> Unit) {
+fun RenderTaskStrip(
+    queue: ExportQueue,
+    widthFraction: Float,
+    onOpenTasks: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val task = queue.dialogTask ?: return
     if (task.status in setOf(ExportStatus.DONE, ExportStatus.FAILED, ExportStatus.CANCELED)) return
 
@@ -88,7 +93,7 @@ fun RenderTaskStrip(queue: ExportQueue, widthFraction: Float, onOpenTasks: () ->
     val indeterminate = task.status == ExportStatus.LOADING || task.muxing || task.total <= 0
 
     Box(
-        Modifier
+        modifier
             .fillMaxWidth(widthFraction.coerceIn(0.2f, 1f))
             .padding(16.dp)
             .background(Phi.BgSurface.copy(alpha = 0.88f), RectangleShape)
