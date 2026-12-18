@@ -18,6 +18,9 @@
 ## fork 网络
 
 ```text
+DaogeMM/DPRecorder（上游，桌面端）
+└─ RainSapce/DPRecorder-android（本仓库）—— fork，桌面端同步上游，新增 android/ 与 DPS/dps-android/
+
 Phigros（Pigeon Games，闭源游戏）—— 谱面格式与素材被非官方引用
 └─ Phira（TeamFlos，GPL-3.0，prpr 引擎）
    ├─ phira-render（TeamFlos，Apache-2.0，Phira 谱面渲染器）
@@ -38,7 +41,8 @@ Mil-Recorder（Maturing-Etern，GPL-3.0，基于 easy-phi 的 Milthm 渲染器�
 | 本仓库 | 直接上游 | 许可证 |
 | --- | --- | --- |
 | `DPR/`（渲染器，crate `dpr`） | [2278535805/Phi-Recorder](https://github.com/2278535805/Phi-Recorder)（旧名 `phigros-recorder`、`Not-Phira-render`，旧地址会重定向），再往上 [TeamFlos/phira-render](https://github.com/TeamFlos/phira-render) | GPL-3.0（含按 Apache-2.0 提供的上游代码，单向兼容） |
-| `DPS/`（引擎，crate `dps` / `dps-ui` / `dps-main` / `prpr-avc` / `prpr-pbc`） | [2278535805/phire](https://github.com/2278535805/phire)，再往上 [TeamFlos/phira](https://github.com/TeamFlos/phira) 的 `prpr` 引擎 | GPL-3.0 |
+| `DPS/`（引擎，crate `dps` / `dps-ui` / `dps-android` / `dps-main` / `prpr-avc` / `prpr-pbc`） | [2278535805/phire](https://github.com/2278535805/phire)，再往上 [TeamFlos/phira](https://github.com/TeamFlos/phira) 的 `prpr` 引擎；`dps-android` 为本仓库新增（Android 宿主） | GPL-3.0 |
+| `android/`、`DPS/dps-android/`（Android 移植） | 本仓库桌面端代码（[DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 fork） | GPL-3.0 |
 | `DPS/dps/src/core/block_area/`（噪域） | [Phira-Pro/Phira-Pro](https://github.com/Phira-Pro/Phira-Pro) | GPL-3.0 |
 | `DPS/dps/src/rizline/`（Rizline 谱面渲染） | [CHCAT1320/re-ch-rzl-rust](https://github.com/CHCAT1320/re-ch-rzl-rust)（RE:CH-RZL-RUST，Rizline 播放器与离线渲染器）—— 只去掉音频播放、按本仓库的 macroquad fork 调了文字接口，绘制逻辑原样移植 | MIT（`LICENSES/MIT-ch-rzl-rust.txt`；与 GPL-3.0 兼容，并入后整体按 GPL-3.0 分发） |
 | `DPS/dps/src/scene/game.rs` 的 Milthm UI、`appendant.milthm.zip` 的素材整理 | [Maturing-Etern/Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)（基于 easy-phi 的 Milthm 自制谱渲染器）—— HUD 布局、判定线与判定圈、打击特效（命中圈 + 散射粒子）、背景压暗糊化、按键音与长条都照它的实现改写（Rust 重写，非逐行拷贝） | GPL-3.0 |
