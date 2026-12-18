@@ -129,8 +129,8 @@ fun RenderPanelScreen(
 
     fun jump(id: String) {
         val y = rootY[id] ?: return
-        val target = (scroll.value + (y - viewportTop[0]) - with(density) { 8.dp.roundToPx() }).coerceAtLeast(0)
-        scope.launch { scroll.animateScrollTo(target) }
+        val target = (scroll.value + (y - viewportTop[0])).toInt() - with(density) { 8.dp.roundToPx() }
+        scope.launch { scroll.animateScrollTo(target.coerceAtLeast(0)) }
     }
 
     // 载入谱面时把谱面信息表单同步成它的元数据（桌面端 chartInfo 同义）
