@@ -782,10 +782,11 @@ fn draw_phases(res: &mut Resource, aspect: f32, zones: &[Zone], time: f32, disab
 
 /// 触摸中心是 chart 坐标；ID 用来保持原生 slot 的生命周期。
 pub fn draw_zones_with_touches(res: &mut Resource, aspect: f32, zones: &[Zone], touches: &[(u64, Vector)], flip_x: bool) {
-    // chart 坐标 -> 屏幕 UV，与 `draw_layer_at` 里那台 `zoom = (1, 1/aspect)` 相机一致：
-    // 该相机把 chart 的 x∈[-1,1]、y∈[-1/aspect,1/aspect]（y 向上）直接映到 NDC。
-    // 「颠倒界面」把谱面沿水平中线镜像后，触点也要同样落回镜像后的位置，否则噪声光晕
-    // 会出现在手指的另一侧。
+    // chart 坐标 -> 屏幕 UV：照搬 Phira-Pro 的 `draw_zones_with_touches`，用**当前投影矩阵**
+    // 而不是硬编码缩放。之前这里写死 `0.5 + 0.5 * q`，在相机缩放 / 位移过的谱面上触点会算错，
+    // 于是 `_TouchPos` 的 SDF 永远照不到噪域 —— 表现为触摸时周围 blockArea 不亮。
+    // 「颠倒界面」/「镜像角度」先把触点折回噪域自己的坐标系，再过投影（见 `render_all`）。
+    let projection = unsafe { get_internal_gl() }.quad_gl.get_projection_matrix();
     let flip_y = res.config.flip_chart;
     let mirror = res.mirror_angle();
     let mut touches: Vec<_> = touches
@@ -800,7 +801,8 @@ pub fn draw_zones_with_touches(res: &mut Resource, aspect: f32, zones: &[Zone], 
                 let m = Resource::mirror_vector(-angle, Vector::new(q.x, q.y));
                 q = vec2(m.x, m.y);
             }
-            let uv = vec2(0.5 + 0.5 * q.x, 0.5 + 0.5 * aspect * q.y);
+            let p = projection * vec4(q.x, q.y, 0., 1.);
+            let uv = vec2(p.x / p.w, p.y / p.w) * 0.5 + vec2(0.5, 0.5);
             (id, uv)
         })
         .collect();
@@ -1174,10 +1176,10 @@ fn draw_layer_at(
         m.set_uniform("_EffectRT_TexelSize", vec4(1. / effect_dim.0 as f32, 1. / effect_dim.1 as f32, effect_dim.0 as f32, effect_dim.1 as f32));
         m.set_uniform("_TouchPosCount", touches.len().min(10) as i32);
         for (i, (_, uv)) in touches.iter().take(10).enumerate() {
-            // `uv` 是 [0,1] 的屏幕 UV（y 向上）；片元里拿它比较的是
-            // `screenPos.xy / screenPos.w * _ScreenParams.xy / _ScreenParams.y`，也就是
-            // x∈[-w/h, w/h]、y∈[-1, 1] 的 NDC 空间，所以这里要先乘 2 减 1。
-            m.set_uniform(&format!("_TouchPos[{i}]"), vec2((uv.x * 2. - 1.) * width as f32 / height as f32, uv.y * 2. - 1.));
+            // 照搬 Phira-Pro：`uv` 是投影后 [0,1] 的屏幕坐标，直接乘 vec2(aspect, 1) 就是
+            // 片元里比较用的空间。之前这里多做了一次 `*2-1` 转 NDC，与 Phira 的 uv 定义
+            // 不匹配，导致 SDF 照不到噪域、触摸时周围 blockArea 不亮。
+            m.set_uniform(&format!("_TouchPos[{i}]"), *uv * vec2(width as f32 / height as f32, 1.));
         }
         m.set_uniform("_TouchPosShine", (0.63 + 0.37 * ((time * 43.).sin() * 0.5 + 0.5)) * 2.);
         // 「噪域打击光晕半径」：官方默认 0.5，这里允许按配置放大 / 缩小。
