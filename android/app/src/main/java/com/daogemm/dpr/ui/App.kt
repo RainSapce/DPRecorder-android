@@ -361,17 +361,16 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                                 session.loading = true
                                 session.preview = true
                                 pendingPlay = entry
-                                // 预览用的是**谱面 info** 里的试听区间（桌面端 `preview.rs` 就是这么做的），
-                                // 不是渲染参数里的「预览开始时间」——那个是给导出短片用的。
-                                // 用错了会从 180 秒起播：谱面不到 180 秒就直接弹结算页（1000000 分）。
-                                val ps = entry.previewStart.toFloat()
-                                val pe = entry.previewEnd?.toFloat()
+                                // 预览播完整谱面，不用谱面 info 里的 preview_start / preview_end。
+                                // 那两个时间是选歌列表的试听片段（约 10~20 秒），DPR 桌面端
+                                // preview.rs 把它当试玩区间用是个 bug —— 移植过来后预览几秒就
+                                // 弹结算页。这里传 NaN 表示不设区间，从 0 播到谱面结尾。
                                 NativeEngine.loadChart(
                                     entry.path,
                                     NativeEngine.GameMode.NORMAL,
                                     RenderConfigData.playEngineJsonFor(entry.path),
-                                    if (ps > 0f) ps else Float.NaN,
-                                    if (pe != null && pe > ps) pe else Float.NaN,
+                                    Float.NaN,
+                                    Float.NaN,
                                 )
                             } ?: pickOne(forRender = true)
                         },
