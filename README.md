@@ -1,16 +1,19 @@
 # DPRecorder
 
-**Phigros / RPE 谱面渲染器**
+**Phigros / RPE 谱面渲染器**（桌面端 + Android 移植版）
+
+> **本仓库是 Android 移植分支（DPRecorder-android）**：桌面端代码与上游 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 保持同步，另含 Android 版（`android/` 工程 + `DPS/dps-android/` 宿主 crate）。Android 版说明见 [`android/README.md`](android/README.md)。
 
 > [!WARNING]
 > **本项目是 vibe coding 的产物。** 代码、文档、重构与整合大量由 AI 生成 —— 用的是 **DeepSeek V4.1 Flash**（DeepSeek 官方 API，模型 id `deepseek-flash`），人类作者负责提需求、做决定与验收。AI 输出**可能包含错误、过时或不安全的内容**，一切以仓库里的代码和你在本机的实测结果为准；构建、提交、再分发之前请自行审查与测试。完整声明见 [`NOTICE`](NOTICE) 第 1 节。
 
 | 路径 | 作用 |
 | --- | --- |
-| `DPS/` | 引擎与播放器，5 个 crate：`dps`（核心库）、`dps-ui`、`dps-main`（瘦入口 exe）、`prpr-avc`（音视频编解码）、`prpr-pbc`（谱面转换 CLI） |
+| `DPS/` | 引擎与播放器，6 个 crate：`dps`（核心库）、`dps-ui`、`dps-android`（Android 宿主 + JNI 桥，编出 `libdps_engine.so`）、`dps-main`（瘦入口 exe）、`prpr-avc`（音视频编解码）、`prpr-pbc`（谱面转换 CLI） |
 | `DPR/` | Tauri 2 桌面端：`DPR/src/` 是 Vue 3 + Vuetify 界面（顶部 `Render` / `Editor` 切换），`DPR/src-tauri/` 是 Rust 后端（crate `dpr`，exe `DPRecorder.exe`；编辑器的预览窗口也由它拉起，代码在 `src/dpe/`） |
+| `android/` | Android 版：Gradle 工程 + Kotlin / Jetpack Compose 界面（按桌面端复刻 Render / Editor 两套页面与配置项） |
 | `assets/` | 随仓库分发的运行资源（默认皮肤、字体、音效、图标） |
-| `Cargo.toml` | 工作区根，6 个成员：`DPS/` 的 5 个 + `DPR/src-tauri` |
+| `Cargo.toml` | 工作区根，8 个成员：`DPS/` 的 6 个 + `DPR/src-tauri` + `DPR/pez-icon` |
 
 ## fork 网络
 
@@ -50,6 +53,7 @@ Mil-Recorder（Maturing-Etern，GPL-3.0，基于 easy-phi 的 Milthm 渲染器�
 - **Milthm UI**：「配置 → 谱面 → 更多」里的开关，把游玩 HUD、按键、判定线、打击特效与背景换成 Milthm 的样子；素材取自带皮肤包 `appendant.milthm.zip`，实现参考 [Maturing-Etern/Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)。
 - **预设分享**：渲染配置存成预设后，可在配置页「导出到剪贴板 / 从剪贴板导入」互相传。
 - **更新提示**：启动时查一次 GitHub 最新 release，有新版本在标题栏提示并链接到 release 页（只提示，不自动安装）。
+- **Android 版**：Kotlin + Compose 界面按桌面端 1:1 复刻（顶栏 `Render` / `Editor` 切换、左栏导航、渲染页 / 批量 / 任务 / 设置，以及编辑窗口、谱面修改、分数计算器、噪域播放器、Malody / Berry / PJSK 导入等编辑器工具）。导出固定 1080P60（画面 + 混入的点击音轨），支持单曲 / 批量导出与任务队列；同时打包 arm64-v8a 与 armeabi-v7a 双 ABI。详见 [`android/README.md`](android/README.md)。
 
 ## 构建方式
 
@@ -74,7 +78,7 @@ cargo tauri build               # 出安装包 → <仓库根>\target\release\bu
 - 只编 Rust 后端：`cargo build -p dpr` → `target\debug\DPRecorder.exe`；无界面渲染：`DPRecorder.exe --render -i <谱面.pez|.json> -o <输出目录>`；批量 / 监视：`--batch <目录>` / `--watch <目录>`（可加 `-o` / `-c` 透传给每张谱面）；另有 `--preview` / `--play` / `--tweakoffset`。
 - 预览窗口：`cargo build -p dpr` 之后由界面里的「预览」拉起（入口是 `DPRecorder.exe dpe-preview --input <谱面>`，用法见 `DPRecorder.exe dpe-preview --help`）。
 - 只要引擎：`cargo build -p dps-main` → `target\debug\DPSimulator.exe`；谱面格式转换：`cargo run -p prpr-pbc -- <输入> <输出.pbc>`。
-- Android APK：`DPS\android\` 是 Gradle 工程。先 `cargo build -p dps-ui --release --target aarch64-linux-android`（需 `rustup target add` 该 target 与 Android NDK），把 `libdps_ui.so` 与 NDK 的 `libc++_shared.so` 放进 `app\src\main\jniLibs\arm64-v8a\`，再在 `DPS\android` 里 `gradlew assembleDebug`；SDK 路径写 `local.properties` 的 `sdk.dir`。`.so`、`local.properties`、`build/` 都不进仓库。
+- Android APK：工程在 `android/`（Gradle 8.13 + Kotlin / Compose），原生库由 `DPS/dps-android` 编出 `libdps_engine.so`。需要 JDK 21、Android SDK（`platforms;android-36`、build-tools 36.x）、NDK（r29）、`cargo-ndk` 以及 Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`。按 `android/README.md` 把两个 ABI 的 `libdps_engine.so` 与 NDK 的 `libc++_shared.so` 放进 `android/app/src/main/jniLibs/<abi>/`，再在 `android/` 里 `gradlew assembleDebug`（或 `assembleRelease`）；SDK 路径写 `local.properties` 的 `sdk.dir`。仓库自带 GitHub Actions（`.github/workflows/android.yml`），推送到 `main` 会自动构建双 ABI APK 并上传 artifact（`DPRecorder-<run>-dual-abi`）。`.so`、`local.properties`、`build/` 都不进仓库。
 - `cargo build -p dpr` 默认是 dev 形态（不把前端打进 exe，加载 `devUrl`，要配合 `pnpm dev`）；正式形态带 `--features custom-protocol`，`cargo tauri build` 就是。改过前端要先 `pnpm build` 才会进 exe。
 - `prpr-avc` 需要的 FFmpeg 静态库**不在仓库里**（见上面第 1 步，`DPS/prpr-avc/static-lib/<TARGET>/`，可用 `PRPR_AVC_LIBS` 覆盖），缺了编不过。
 - `macroquad`、`miniquad`、`sasa` 三个 fork 的上游仓库已不可访问，源码随仓库放在 `DPS/vendor/`，根 `Cargo.toml` 用 `[patch]` 指过去（来源与 commit 见 `DPS/vendor/README.md`）。各子 crate 不用改依赖写法；升级这几个库时替换 `DPS/vendor/` 内容并更新 `Cargo.lock`。
