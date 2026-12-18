@@ -27,6 +27,13 @@ data class FieldDef(
     val label: String,
     val type: FieldType,
     val default: Any,
+    /**
+     * 桌面端三级菜单（PhiSubMenu）：非空表示这一行有「齿轮微调弹窗」。
+     * 开关型：开关打开时行尾才出现齿轮；非开关型（gearAlways）齿轮常驻。
+     */
+    val children: List<FieldDef> = emptyList(),
+    /** 非开关字段的齿轮常驻（桌面端 inline 型：按键透明度 / 打击特效染色 / 打击特效透明度）。 */
+    val gearAlways: Boolean = false,
 ) {
     companion object {
         fun sw(key: String, label: String, default: Boolean = false) = FieldDef(key, label, FieldType.Switch, default)
@@ -38,6 +45,12 @@ data class FieldDef(
             FieldDef(key, label, FieldType.Options(items), default)
     }
 }
+
+/** 给一个开关字段挂上齿轮微调弹窗里的子项。 */
+private fun FieldDef.with(vararg sub: FieldDef): FieldDef = copy(children = sub.toList())
+
+/** 非开关字段（输入框）齿轮常驻。 */
+private fun FieldDef.gear(): FieldDef = copy(gearAlways = true)
 
 data class SectionDef(val id: String, val title: String, val fields: List<FieldDef>)
 
@@ -54,6 +67,12 @@ object RenderConfigData {
     private val antiAliasingOptions = listOf("关", "FXAA (快速近似)", "2x多重采样", "4x多重采样", "8x多重采样", "16x多重采样")
     private val encoderOptions = listOf("兼容 - AVC/H.264", "高压缩 - HEVC/H.265", "快速 - MPEG4 (不推荐)")
     private val challengeColors = listOf("白", "绿", "蓝", "红", "金", "彩")
+    /** 桌面端 `note-types`：按键替换 / 长条填充的键型选项（存进配置时转小写）。 */
+    private val noteTypes = listOf("TAP", "DRAG", "HOLD", "FLICK")
+    private val noteTypeKeys = setOf(
+        "chartModReplaceTap", "chartModReplaceDrag", "chartModReplaceHold", "chartModReplaceFlick",
+        "chartModSpreadHoldNoteType",
+    )
 
     /** 预设配置 / 资源包 / 参数 / 音频 / 玩家 / 更多（对应上游「渲染」分组）。 */
     val renderSections = listOf(
@@ -68,9 +87,10 @@ object RenderConfigData {
             FieldDef.num("renderScale", "渲染分辨率", 1.0),
             FieldDef.opt("dynamicBitrateControl", "动态码率", listOf("开", "关"), "开"),
             FieldDef.sw("renderLoading", "加载界面"),
-            FieldDef.sw("aggressiveChart", "激进优化"),
-            FieldDef.sw("aggressiveNote", "按键激进优化"),
-            FieldDef.sw("aggressiveParticle", "粒子激进优化"),
+            FieldDef.sw("aggressiveChart", "激进优化").with(
+                FieldDef.sw("aggressiveNote", "按键激进优化"),
+                FieldDef.sw("aggressiveParticle", "粒子激进优化"),
+            ),
             FieldDef.sw("forceAspectRatio", "强制宽高比", true),
             FieldDef.sw("foldAnimation", "折叠式入场", true),
             FieldDef.opt("antiAliasing", "抗锯齿", antiAliasingOptions, "8x多重采样"),
@@ -163,20 +183,21 @@ object RenderConfigData {
             FieldDef.text("combo", "COMBO 文字", "AUTOPLAY"),
             FieldDef.color("solidBg", "纯色背景"),
             FieldDef.text("customDifficulty", "自定义难度"),
-            FieldDef.sw("chartDebugUi", "界面调试"),
-            FieldDef.num("chartDebugUiAnchorX", "锚点 X", 0),
-            FieldDef.num("chartDebugUiAnchorY", "锚点 Y", -0.75),
-            FieldDef.num("chartDebugUiSize", "文本大小", 0.9),
-            FieldDef.num("chartDebugUiAlpha", "文本透明度", 1),
-            FieldDef.sw("chartDebugUiNoteCount", "按键数量", true),
-            FieldDef.sw("chartDebugUiTap", "TAP 数"),
-            FieldDef.sw("chartDebugUiHold", "HOLD 数"),
-            FieldDef.sw("chartDebugUiFlick", "FLICK 数"),
-            FieldDef.sw("chartDebugUiDrag", "DRAG 数"),
-            FieldDef.sw("chartDebugUiBpm", "实时 BPM"),
-            FieldDef.sw("chartDebugUiBpmColor", "实时 BPM 染色"),
-            FieldDef.num("chartDebugUiBpmTextOffset", "染色文本距离", 0.04),
-            FieldDef.num("chartDebugUiBpmTextSize", "染色文本字号", 0.4),
+            FieldDef.sw("chartDebugUi", "界面调试").with(
+                FieldDef.num("chartDebugUiAnchorX", "锚点 X", 0),
+                FieldDef.num("chartDebugUiAnchorY", "锚点 Y", -0.75),
+                FieldDef.num("chartDebugUiSize", "文本大小", 0.9),
+                FieldDef.num("chartDebugUiAlpha", "文本透明度", 1),
+                FieldDef.sw("chartDebugUiNoteCount", "按键数量", true),
+                FieldDef.sw("chartDebugUiTap", "TAP 数"),
+                FieldDef.sw("chartDebugUiHold", "HOLD 数"),
+                FieldDef.sw("chartDebugUiFlick", "FLICK 数"),
+                FieldDef.sw("chartDebugUiDrag", "DRAG 数"),
+                FieldDef.sw("chartDebugUiBpm", "实时 BPM"),
+                FieldDef.sw("chartDebugUiBpmColor", "实时 BPM 染色"),
+                FieldDef.num("chartDebugUiBpmTextOffset", "染色文本距离", 0.04),
+                FieldDef.num("chartDebugUiBpmTextSize", "染色文本字号", 0.4),
+            ),
         )),
         SectionDef("sec-chart-key", "按键", listOf(
             FieldDef.sw("noteUniformScale", "Note 等比缩放"),
@@ -187,27 +208,31 @@ object RenderConfigData {
             FieldDef.num("noteScale", "按键缩放", 1),
             FieldDef.num("chartDebugNote", "按键调试", 0),
             FieldDef.color("notecolor", "按键染色"),
-            FieldDef.sw("noiseNote", "噪域按键"),
-            FieldDef.sw("noiseNoteTint", "噪域按键染色"),
+            FieldDef.sw("noiseNote", "噪域按键").with(
+                FieldDef.sw("noiseNoteTint", "噪域按键染色"),
+            ),
             FieldDef.sw("noteSplitStretch", "拉伸按键优化"),
-            FieldDef.num("noteAlpha", "按键透明度", 1),
-            FieldDef.num("tapAlpha", "TAP 透明度", 1),
-            FieldDef.num("holdAlpha", "HOLD 透明度", 1),
-            FieldDef.num("flickAlpha", "FLICK 透明度", 1),
-            FieldDef.num("dragAlpha", "DRAG 透明度", 1),
+            FieldDef.num("noteAlpha", "按键透明度", 1).gear().with(
+                FieldDef.num("tapAlpha", "TAP 透明度", 1),
+                FieldDef.num("holdAlpha", "HOLD 透明度", 1),
+                FieldDef.num("flickAlpha", "FLICK 透明度", 1),
+                FieldDef.num("dragAlpha", "DRAG 透明度", 1),
+            ),
             FieldDef.num("holdBodyAlpha", "长按条透明度", 1),
             FieldDef.num("holdWidthScale", "长按条宽度", 1),
-            FieldDef.color("hitcolor", "打击特效染色"),
+            FieldDef.color("hitcolor", "打击特效染色").gear().with(
+                FieldDef.color("hitFxColorTap", "打击特效 TAP 颜色"),
+                FieldDef.color("hitFxColorHold", "打击特效 HOLD 颜色"),
+                FieldDef.color("hitFxColorFlick", "打击特效 FLICK 颜色"),
+                FieldDef.color("hitFxColorDrag", "打击特效 DRAG 颜色"),
+            ),
             FieldDef.num("hitFxScale", "打击特效大小", 1),
-            FieldDef.num("hitFxAlpha", "打击特效透明度", 1),
-            FieldDef.num("hitFxAlphaTap", "打击特效 TAP 透明度", 1),
-            FieldDef.num("hitFxAlphaDrag", "打击特效 DRAG 透明度", 1),
-            FieldDef.num("hitFxAlphaHold", "打击特效 HOLD 透明度", 1),
-            FieldDef.num("hitFxAlphaFlick", "打击特效 FLICK 透明度", 1),
-            FieldDef.color("hitFxColorTap", "打击特效 TAP 颜色"),
-            FieldDef.color("hitFxColorDrag", "打击特效 DRAG 颜色"),
-            FieldDef.color("hitFxColorHold", "打击特效 HOLD 颜色"),
-            FieldDef.color("hitFxColorFlick", "打击特效 FLICK 颜色"),
+            FieldDef.num("hitFxAlpha", "打击特效透明度", 1).gear().with(
+                FieldDef.num("hitFxAlphaTap", "打击特效 TAP 透明度", 1),
+                FieldDef.num("hitFxAlphaHold", "打击特效 HOLD 透明度", 1),
+                FieldDef.num("hitFxAlphaFlick", "打击特效 FLICK 透明度", 1),
+                FieldDef.num("hitFxAlphaDrag", "打击特效 DRAG 透明度", 1),
+            ),
         )),
         SectionDef("sec-chart-line", "判定线", listOf(
             FieldDef.sw("renderLineExtra", "其他判定线", true),
@@ -216,26 +241,29 @@ object RenderConfigData {
             FieldDef.num("lineLength", "判定线长度", 6),
             FieldDef.num("lineThicknessScale", "判定线粗细", 1),
             FieldDef.num("lineAlpha", "判定线不透明度", 1),
-            FieldDef.sw("noiseLine", "噪域判定线"),
-            FieldDef.sw("noiseLineTint", "噪域判定线染色"),
+            FieldDef.sw("noiseLine", "噪域判定线").with(
+                FieldDef.sw("noiseLineTint", "噪域判定线染色"),
+            ),
         )),
         SectionDef("sec-block-area", "噪域", listOf(
             FieldDef.sw("blockAreaNoiseBlotch", "噪声斑点", true),
             FieldDef.sw("blockAreaDistort", "噪域扭曲", true),
             FieldDef.sw("blockAreaSpark", "噪域火花", true),
             FieldDef.sw("blockAreaHover", "噪域打击光晕", true),
-            FieldDef.sw("simplifiedBlockArea", "简化噪域"),
-            FieldDef.sw("directBlockHollow", "直接镂空"),
-            FieldDef.sw("simplifiedBlockAreaText", "简化噪域文字"),
-            FieldDef.sw("blockAreaReuse", "噪域复用"),
-            FieldDef.num("blockAreaAlpha", "简化噪域不透明度", 0.25),
-            FieldDef.color("blockAreaColor", "简化噪域颜色", "#E61A1A"),
-            FieldDef.color("simplifiedBlockAreaTextColor", "简化噪域文字颜色", "#FF6094"),
-            FieldDef.color("simplifiedBlockAreaTextPaleColor", "简化噪域文字淡色", "#FFFFFF"),
-            FieldDef.sw("blockAreaReveal", "噪域调试"),
-            FieldDef.sw("blockAreaRevealCutouts", "反转区挖空", true),
-            FieldDef.sw("blockAreaRevealOutline", "白边框", true),
-            FieldDef.num("blockAreaRevealAlpha", "填充不透明度", 0.5),
+            FieldDef.sw("simplifiedBlockArea", "简化噪域").with(
+                FieldDef.sw("directBlockHollow", "直接镂空"),
+                FieldDef.sw("simplifiedBlockAreaText", "简化噪域文字"),
+                FieldDef.sw("blockAreaReuse", "噪域复用"),
+                FieldDef.num("blockAreaAlpha", "简化噪域不透明度", 0.25),
+                FieldDef.color("blockAreaColor", "简化噪域颜色", "#E61A1A"),
+                FieldDef.color("simplifiedBlockAreaTextColor", "简化噪域文字颜色", "#FF6094"),
+                FieldDef.color("simplifiedBlockAreaTextPaleColor", "简化噪域文字淡色", "#FFFFFF"),
+            ),
+            FieldDef.sw("blockAreaReveal", "噪域调试").with(
+                FieldDef.sw("blockAreaRevealCutouts", "反转区挖空", true),
+                FieldDef.sw("blockAreaRevealOutline", "白边框", true),
+                FieldDef.num("blockAreaRevealAlpha", "填充不透明度", 0.5),
+            ),
             FieldDef.sw("blockAreaDrawOnTop", "噪域置于着色器上层"),
             FieldDef.sw("blockAreaIgnoreSkin", "忽略谱面噪域皮肤"),
             FieldDef.num("blockAreaDensity", "噪域密度", 2.5),
@@ -267,91 +295,149 @@ object RenderConfigData {
             FieldDef.color("blockAreaNoiseTint", "噪域色调", "#FF0000"),
         )),
         SectionDef("sec-chart-mod", "谱面修改", listOf(
-            FieldDef.sw("pureConfigChart", "纯配置谱面"),
+            FieldDef.sw("pureConfigChart", "纯配置谱面").with(
+                FieldDef.sw("pureConfigChartSideLines", "竖判定线", true),
+                FieldDef.sw("pureConfigChartNoise", "按键噪域", true),
+                FieldDef.num("pureConfigChartLineY", "判定线高度", 0.1),
+                FieldDef.num("pureConfigChartSpeed", "按键流速", 2.8),
+                FieldDef.num("pureConfigChartSideX", "竖判定线位置", 0.05),
+                FieldDef.num("pureConfigChartAngle", "竖直判定角度", 45),
+                FieldDef.num("pureConfigChartNoiseHeight", "噪域矩形高度", 0.1),
+                FieldDef.num("pureConfigChartNoiseWidth", "噪域矩形宽度", 1.1),
+                FieldDef.num("pureConfigChartNoiseTime", "噪域时间窗", 0.13),
+                FieldDef.num("pureConfigChartNoiseDelay", "噪域延后视窗", 0),
+            ),
             FieldDef.sw("chartModHide", "隐藏按键"),
-            FieldDef.sw("chartModArrange", "陈列按键"),
-            FieldDef.sw("chartModReplace", "按键替换"),
+            FieldDef.sw("rotaryChart", "旋转式谱面").with(
+                FieldDef.num("rotaryChartSpeed", "角速度", 150),
+                FieldDef.num("rotaryChartRadius", "圆半径", 0.35),
+                FieldDef.sw("rotaryChartOverlap", "重叠按键", true),
+                FieldDef.sw("rotaryChartArc", "弧线长条", true),
+                FieldDef.num("rotaryChartOffset", "多押按键偏移", 0.06),
+            ),
+            FieldDef.sw("sweepChart", "扫线式谱面").with(
+                FieldDef.num("sweepChartSpeed", "扫动速度", 0.55),
+                FieldDef.num("sweepChartSafe", "安全区", 0.28),
+                FieldDef.num("sweepChartFade", "浮现开始", 0.5),
+                FieldDef.num("sweepChartWindow", "浮现结束", 0.4),
+                FieldDef.num("sweepChartEarlyAlpha", "未轮到透明度", 1),
+                FieldDef.sw("sweepChartHintDirection", "双押提示方向", true),
+            ),
+            FieldDef.sw("chartModArrange", "陈列按键").with(
+                FieldDef.num("chartModArrangeGap", "站位间隔", 0.169),
+                FieldDef.num("chartModArrangeLineY", "基准线高度", 0.1),
+                FieldDef.num("chartModArrangeSpeed", "按键流速", 2.8),
+            ),
+            FieldDef.sw("chartModReplace", "按键替换").with(
+                FieldDef.opt("chartModReplaceTap", "TAP", noteTypes, "TAP"),
+                FieldDef.opt("chartModReplaceDrag", "DRAG", noteTypes, "DRAG"),
+                FieldDef.opt("chartModReplaceHold", "HOLD", noteTypes, "HOLD"),
+                FieldDef.opt("chartModReplaceFlick", "FLICK", noteTypes, "FLICK"),
+            ),
             FieldDef.sw("chartModRandom", "随机按键"),
-            FieldDef.sw("chartModRandomSpeed", "随机流速"),
-            FieldDef.sw("chartModRandomPos", "随机位置"),
-            FieldDef.sw("chartModSpreadHold", "长条填充"),
-            FieldDef.sw("chartModExtendHold", "长条延长"),
-            FieldDef.sw("chartModCopy", "复制音符"),
+            FieldDef.sw("chartModRandomSpeed", "随机流速").with(
+                FieldDef.num("chartModRandomSpeedMin", "流速倍率下限", 0.2),
+                FieldDef.num("chartModRandomSpeedMax", "流速倍率上限", 2.0),
+            ),
+            FieldDef.sw("chartModRandomPos", "随机位置").with(
+                FieldDef.num("chartModRandomPosRange", "随机幅度", 0.84),
+            ),
+            FieldDef.sw("chartModSpreadHold", "长条填充").with(
+                FieldDef.opt("chartModSpreadHoldNoteType", "填充键型", noteTypes, "HOLD"),
+                FieldDef.num("chartModSpreadHoldInterval", "填充间隔", 4.0),
+            ),
+            FieldDef.sw("chartModExtendHold", "长条延长").with(
+                FieldDef.num("chartModExtendHoldBlank", "结尾留白", 1.0),
+            ),
+            FieldDef.sw("chartModCopy", "复制音符").with(
+                FieldDef.num("chartModCopyTimes", "复制份数", 2),
+                FieldDef.num("chartModCopyOffset", "居中偏移", 0),
+            ),
         )),
         SectionDef("sec-more-chart", "更多", listOf(
             FieldDef.sw("alphaTint", "透明度染色"),
             FieldDef.sw("preserveFramebuffer", "拖影效果"),
-            FieldDef.sw("hitFxRandomFlip", "打击特效随机反转"),
-            FieldDef.num("hitFxRandomFlipChance", "反转概率", 0.5),
+            FieldDef.sw("hitFxRandomFlip", "打击特效随机反转").with(
+                FieldDef.num("hitFxRandomFlipChance", "反转概率", 0.5),
+            ),
             FieldDef.sw("hitFxFollowRotation", "打击特效跟随按键旋转"),
-            FieldDef.sw("waterScreen", "谱面进水"),
-            FieldDef.num("waterOpacity", "水的透明度", 0.5),
-            FieldDef.num("waterFlowSpeed", "水的流速", 0.15),
-            FieldDef.num("waterCellScale", "贴图格子大小", 16),
-            FieldDef.num("waterHp", "按键血量", 1),
-            FieldDef.num("waterDrownDelay", "入水延迟", 1),
-            FieldDef.num("waterDamage", "每次扣血", 1),
-            FieldDef.num("waterDamageInterval", "扣血间隔", 1),
-            FieldDef.num("waterDeathTime", "死亡时长", 0.5),
-            FieldDef.num("waterDeathParticles", "死亡粒子数", 8),
-            FieldDef.num("waterSfxVolume", "水的音效音量", 0.5),
-            FieldDef.num("waterSfxMax", "水的音效并发上限", 500),
-            FieldDef.sw("renderJudgeRange", "判定范围"),
-            FieldDef.sw("judgeRangeNoiseOcclusion", "判定范围被噪域遮蔽", true),
-            FieldDef.num("judgeRangeTime", "判定范围显现时间", 1.0),
-            FieldDef.num("judgeRangeAlpha", "判定范围不透明度", 0.1),
-            FieldDef.num("judgeRangeTransition", "判定范围过渡时间", 0.7),
-            FieldDef.num("judgeRangeWidth", "Tap/Hold 判定范围宽度", 1.9),
-            FieldDef.num("judgeRangeWidthFlick", "Flick/Drag 判定范围宽度", 2.1),
-            FieldDef.num("judgeRangeLength", "判定范围长度", 5.0),
-            FieldDef.color("judgeRangeColor", "判定范围颜色", "#FFFFFF"),
-            FieldDef.sw("renderPendingNote", "待判按键"),
-            FieldDef.color("pendingNoteColor", "待判按键颜色", "#FF2E2E"),
+            FieldDef.sw("waterScreen", "谱面进水").with(
+                FieldDef.num("waterOpacity", "水的透明度", 0.5),
+                FieldDef.num("waterFlowSpeed", "水的流速", 0.15),
+                FieldDef.num("waterCellScale", "贴图格子大小", 16),
+                FieldDef.num("waterHp", "按键血量", 1),
+                FieldDef.num("waterDrownDelay", "入水延迟", 1),
+                FieldDef.num("waterDamage", "每次扣血", 1),
+                FieldDef.num("waterDamageInterval", "扣血间隔", 1),
+                FieldDef.num("waterDeathTime", "死亡时长", 0.5),
+                FieldDef.num("waterDeathParticles", "死亡粒子数", 8),
+                FieldDef.num("waterSfxVolume", "水的音效音量", 0.5),
+                FieldDef.num("waterSfxMax", "水的音效并发上限", 500),
+            ),
+            FieldDef.sw("renderJudgeRange", "判定范围").with(
+                FieldDef.sw("judgeRangeNoiseOcclusion", "判定范围被噪域遮蔽", true),
+                FieldDef.num("judgeRangeTime", "判定范围显现时间", 1.0),
+                FieldDef.num("judgeRangeAlpha", "判定范围不透明度", 0.1),
+                FieldDef.num("judgeRangeTransition", "判定范围过渡时间", 0.7),
+                FieldDef.num("judgeRangeWidth", "Tap/Hold 判定范围宽度", 1.9),
+                FieldDef.num("judgeRangeWidthFlick", "Flick/Drag 判定范围宽度", 2.1),
+                FieldDef.num("judgeRangeLength", "判定范围长度", 5.0),
+                FieldDef.color("judgeRangeColor", "判定范围颜色", "#FFFFFF"),
+            ),
+            FieldDef.sw("renderPendingNote", "待判按键").with(
+                FieldDef.color("pendingNoteColor", "待判按键颜色", "#FF2E2E"),
+            ),
             FieldDef.sw("blockAreaLava", "岩浆噪域"),
             FieldDef.sw("flipChart", "谱面颠倒"),
             FieldDef.sw("flipUi", "界面颠倒"),
-            FieldDef.sw("blockAreaForcePosition", "强制定位"),
-            FieldDef.sw("blockAreaForceShow", "强制定位范围着色"),
-            FieldDef.sw("blockAreaForceInvert", "反向强制定位"),
-            FieldDef.sw("blockAreaForceKeepNoise", "保留原噪域"),
-            FieldDef.num("blockAreaForceHeight", "强制定位矩形高度", 0.2),
-            FieldDef.num("blockAreaForceWidth", "强制定位矩形宽度", 1.9),
-            FieldDef.num("blockAreaForceTime", "强制定位时间窗", 3.0),
-            FieldDef.num("blockAreaForceDelay", "强制定位延后视窗", 0.3),
+            FieldDef.sw("blockAreaForcePosition", "强制定位").with(
+                FieldDef.sw("blockAreaForceShow", "强制定位范围着色"),
+                FieldDef.sw("blockAreaForceInvert", "反向强制定位"),
+                FieldDef.sw("blockAreaForceKeepNoise", "保留原噪域"),
+                FieldDef.num("blockAreaForceHeight", "强制定位矩形高度", 0.2),
+                FieldDef.num("blockAreaForceWidth", "强制定位矩形宽度", 1.9),
+                FieldDef.num("blockAreaForceTime", "强制定位时间窗", 3.0),
+                FieldDef.num("blockAreaForceDelay", "强制定位延后视窗", 0.3),
+            ),
             FieldDef.opt("judgeMode", "判定模式", listOf("默认", "强制 Good", "强制 Bad"), "默认"),
             FieldDef.num("judgeOffset", "判定偏移（毫秒）", 0),
             FieldDef.opt("speed", "速度", listOf("0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0"), "1"),
             FieldDef.num("fade", "上隐/下隐", 0),
             FieldDef.num("mirrorAngle", "镜像角度", 0),
-            FieldDef.sw("renderUiMilthm", "Milthm UI"),
-            FieldDef.num("milthmHitFxScale", "Milthm 打击特效大小", 0.7),
-            FieldDef.num("milthmHitFxRange", "Milthm 粒子散射范围", 0.5),
-            FieldDef.num("milthmHoldFxInterval", "Milthm 长条特效间隔", 0.04),
-            FieldDef.num("milthmScatterSize", "Milthm 粒子大小", 1.4),
-            FieldDef.sw("noteBounce", "正弦轨迹"),
-            FieldDef.num("noteBounceAmplitude", "轨迹幅度 A", 0.05),
-            FieldDef.num("noteBounceOmega", "轨迹角频率 ω", 12.566),
-            FieldDef.num("noteBouncePhase", "轨迹相位 φ", 0),
-            FieldDef.sw("noteBounceAbsolute", "轨迹整体绝对值"),
+            FieldDef.sw("renderUiMilthm", "Milthm UI").with(
+                FieldDef.num("milthmHitFxScale", "Milthm 打击特效大小", 0.7),
+                FieldDef.num("milthmHitFxRange", "Milthm 粒子散射范围", 0.5),
+                FieldDef.num("milthmHoldFxInterval", "Milthm 长条特效间隔", 0.04),
+                FieldDef.num("milthmScatterSize", "Milthm 粒子大小", 1.4),
+            ),
+            FieldDef.sw("noteBounce", "正弦轨迹").with(
+                FieldDef.num("noteBounceAmplitude", "轨迹幅度 A", 0.05),
+                FieldDef.num("noteBounceOmega", "轨迹角频率 ω", 12.566),
+                FieldDef.num("noteBouncePhase", "轨迹相位 φ", 0),
+                FieldDef.sw("noteBounceAbsolute", "轨迹整体绝对值"),
+            ),
             FieldDef.sw("reverse", "谱面倒放"),
-            FieldDef.sw("stutterSpeed", "卡顿变速"),
-            FieldDef.num("stutterSpeedInterval", "卡顿周期", 0.2),
-            FieldDef.num("stutterSpeedFreeze", "卡顿冻结比例", 0.8),
-            FieldDef.sw("touchSim", "落点模拟"),
-            FieldDef.num("touchSimWidth", "落点宽度", 0.12),
-            FieldDef.sw("lavaFall", "谱面进岩浆"),
-            FieldDef.num("lavaOpacity", "岩浆透明度", 0.85),
-            FieldDef.num("lavaFlowSpeed", "岩浆流速", 0.12),
-            FieldDef.num("lavaBlobSize", "岩浆块宽度", 0.12),
-            FieldDef.num("lavaLength", "岩浆长度", 0.35),
-            FieldDef.num("lavaHp", "岩浆按键血量", 1),
-            FieldDef.num("lavaBurnDelay", "岩浆灼烧延迟", 1),
-            FieldDef.num("lavaDamage", "岩浆每次扣血", 1),
-            FieldDef.num("lavaDamageInterval", "岩浆扣血间隔", 1),
-            FieldDef.num("lavaDeathTime", "岩浆死亡时长", 0.5),
-            FieldDef.num("lavaDeathParticles", "岩浆死亡粒子数", 8),
-            FieldDef.num("lavaSfxVolume", "岩浆音效音量", 0.5),
-            FieldDef.num("lavaSfxMax", "岩浆音效并发上限", 500),
+            FieldDef.sw("stutterSpeed", "卡顿变速").with(
+                FieldDef.num("stutterSpeedInterval", "卡顿周期", 0.2),
+                FieldDef.num("stutterSpeedFreeze", "卡顿冻结比例", 0.8),
+            ),
+            FieldDef.sw("touchSim", "落点模拟").with(
+                FieldDef.num("touchSimWidth", "落点宽度", 0.12),
+            ),
+            FieldDef.sw("lavaFall", "谱面进岩浆").with(
+                FieldDef.num("lavaOpacity", "岩浆透明度", 0.85),
+                FieldDef.num("lavaFlowSpeed", "岩浆流速", 0.12),
+                FieldDef.num("lavaBlobSize", "岩浆块宽度", 0.12),
+                FieldDef.num("lavaLength", "岩浆长度", 0.35),
+                FieldDef.num("lavaHp", "岩浆按键血量", 1),
+                FieldDef.num("lavaBurnDelay", "岩浆灼烧延迟", 1),
+                FieldDef.num("lavaDamage", "岩浆每次扣血", 1),
+                FieldDef.num("lavaDamageInterval", "岩浆扣血间隔", 1),
+                FieldDef.num("lavaDeathTime", "岩浆死亡时长", 0.5),
+                FieldDef.num("lavaDeathParticles", "岩浆死亡粒子数", 8),
+                FieldDef.num("lavaSfxVolume", "岩浆音效音量", 0.5),
+                FieldDef.num("lavaSfxMax", "岩浆音效并发上限", 500),
+            ),
         )),
     )
 
@@ -364,8 +450,19 @@ object RenderConfigData {
         FieldDef.opt("fps", "FPS", fpsOptions, "60"),
     )
 
+    /** 不单独成行、只在齿轮弹窗里编辑的字段（调试文本的逗号名单）。 */
+    private val hiddenFields = listOf(
+        FieldDef.text("chartDebugLineFields", "判定线调试项", "id,parent,height,ulp,z,aui,anchor,kind"),
+        FieldDef.text("chartDebugNoteFields", "按键调试项", "line,time,height,base,speed,above,fake,angle"),
+    )
+
+    /** 递归展开：子项也要进 allFields，否则默认值/类型转换/落盘都会漏掉。 */
+    private fun flatten(fields: List<FieldDef>): List<FieldDef> =
+        fields.flatMap { listOf(it) + flatten(it.children) }
+
     val allFields: List<FieldDef> =
-        renderSections.flatMap { it.fields } + chartInfoFields + chartSections.flatMap { it.fields } + fixedFields
+        flatten(renderSections.flatMap { it.fields }) + chartInfoFields +
+            flatten(chartSections.flatMap { it.fields }) + fixedFields + hiddenFields
 
     /** 键 → 字段定义。toEngineJson 用它把输入框里可能残留的字符串强制转回引擎要的类型。 */
     private val fieldByKey: Map<String, FieldDef> = allFields.associateBy { it.key }
@@ -403,7 +500,11 @@ object RenderConfigData {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                if (values.containsKey(k)) values[k] = obj.get(k)
+                if (values.containsKey(k)) {
+                    val v = obj.get(k)
+                    // 键型在配置里存小写（tap/drag/hold/flick），下拉框里显示大写。
+                    values[k] = if (k in noteTypeKeys) v.toString().uppercase() else v
+                }
             }
         }
         // 老配置里可能存着 4K/120fps 等已移除的档位；隐藏槽位一律回到固定值。
@@ -471,6 +572,8 @@ object RenderConfigData {
             val coerced: Any? = when {
                 // notecolor/hitcolor/linecolor 在引擎里是 `#RRGGBB` 字符串（非 Option），空串照传。
                 key in stringColorKeys -> value?.toString()?.trim().orEmpty()
+                // 键型：UI 显示 TAP/DRAG/HOLD/FLICK，引擎认小写 tap/drag/hold/flick。
+                key in noteTypeKeys -> value?.toString()?.trim()?.lowercase().orEmpty()
                 // Option<[f32;3]> 的可空颜色：为空必须传 null，不能回退成白色。
                 key in optionalColorKeys -> {
                     val s = value?.toString()?.trim().orEmpty()

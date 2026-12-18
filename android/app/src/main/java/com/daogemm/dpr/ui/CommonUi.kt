@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -82,6 +83,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -209,6 +212,12 @@ fun DprScaffold(
         val compact = maxWidth < 720.dp
         var collapsedOverride by remember { mutableStateOf<Boolean?>(null) }
         val collapsed = collapsedOverride ?: compact
+        // 侧栏宽度可拖动（桌面端 `.phi-nav__handle`：200–520，默认 280，持久化）。
+        val context = LocalContext.current
+        val prefs = remember { context.getSharedPreferences("dpr_ui", android.content.Context.MODE_PRIVATE) }
+        var navWidth by remember {
+            mutableStateOf(prefs.getFloat("navWidth", 280f).coerceIn(200f, 520f).dp)
+        }
         Column(Modifier.fillMaxSize()) {
             DprTopBar(part = part, onPart = onPart ?: { target -> onTab(target.home) })
             Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -223,11 +232,41 @@ fun DprScaffold(
                     collapsed = collapsed,
                     onToggleCollapsed = { collapsedOverride = !collapsed },
                     modifier = Modifier
-                        .width(if (collapsed) 56.dp else 280.dp)
+                        .width(if (collapsed) 56.dp else navWidth)
                         .fillMaxHeight(),
                 )
-                // 内容区左缘 0.5 dp 描边（桌面端 `.phi-center { border-left: 0.5px }`）
-                Box(Modifier.width(0.5.dp).fillMaxHeight().background(Phi.Border3))
+                if (!collapsed) {
+                    // 右缘拖拽把手：12 dp 触控区，中间画 0.5 dp 分隔线；拖动改 navWidth。
+                    val latestWidth = rememberUpdatedState(navWidth)
+                    Box(
+                        Modifier
+                            .width(12.dp)
+                            .fillMaxHeight()
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        prefs.edit().putFloat("navWidth", latestWidth.value.value).apply()
+                                    },
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    val next = (latestWidth.value + (dragAmount.x / density).dp)
+                                        .coerceIn(200.dp, 520.dp)
+                                    navWidth = next
+                                }
+                            }
+                            .drawBehind {
+                                drawLine(
+                                    color = Phi.Border3,
+                                    start = Offset(size.width / 2f, 0f),
+                                    end = Offset(size.width / 2f, size.height),
+                                    strokeWidth = 0.5.dp.toPx(),
+                                )
+                            },
+                    )
+                } else {
+                    // 内容区左缘 0.5 dp 描边（桌面端 `.phi-center { border-left: 0.5px }`）
+                    Box(Modifier.width(0.5.dp).fillMaxHeight().background(Phi.Border3))
+                }
                 Column(Modifier.weight(1f).fillMaxHeight().background(Phi.BgBase)) {
                     Box(Modifier.weight(1f).fillMaxWidth()) { content(compact) }
                     bottomBar?.invoke()
@@ -254,7 +293,7 @@ fun DprTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (brand) {
-            PhiMark(size = 18.dp, color = Phi.Text)
+            AppLogo(18.dp)
             Spacer(Modifier.width(8.dp))
             Text(
                 "DPRecorder",
@@ -1143,6 +1182,30 @@ fun chartLevelText(entry: com.daogemm.dpr.chart.ChartEntry?): String {
     val label = d.substringBefore(' ').ifBlank { "?" }
     if (lv.contains("Lv", ignoreCase = true)) return lv
     return if (lv.isBlank()) label else "$label Lv.$lv"
+}
+
+/**
+ * 品牌图标：直接用原始 `assets/icon.png`（桌面端标题栏 `favicon.png` 同款），
+ * 不要用矢量重画。加载失败时退回 [PhiMark]。
+ */
+@Composable
+fun AppLogo(size: Dp) {
+    val context = LocalContext.current
+    val bitmap = remember {
+        runCatching {
+            context.assets.open("icon.png").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = "DPRecorder",
+            modifier = Modifier.size(size),
+            contentScale = ContentScale.Fit,
+        )
+    } else {
+        PhiMark(size = size, color = Phi.Text)
+    }
 }
 
 /** φ 标记：一个圆加一条竖线，和启动图标同一个形状。 */

@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,15 +48,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.chart.ChartEntry
@@ -102,9 +108,29 @@ fun RenderPanelScreen(
     var showImportPreset by remember { mutableStateOf(false) }
     var presetInput by remember { mutableStateOf("") }
 
+    // 锚点定位：元素在根坐标里的 y（随滚动变化）+ 滚动视口顶在根坐标里的 y。
+    // 分区嵌在分组里，boundsInParent() 相对的是分组内容而不是滚动内容 —— 以前拿它当
+    // 滚动目标，点左栏会滚到错误位置。内容偏移 = 当前 scroll + (元素根 y − 视口顶 y)。
+    val rootY = remember { mutableMapOf<String, Float>() }
+    val viewportTop = remember { floatArrayOf(0f) }
+
+    fun syncOffsets() {
+        val top = viewportTop[0]
+        rootY.forEach { (id, y) ->
+            val v = (scroll.value + (y - top)).toInt().coerceAtLeast(0)
+            if (offsets[id] != v) offsets[id] = v
+        }
+    }
+
+    fun record(id: String, y: Float) {
+        rootY[id] = y
+        syncOffsets()
+    }
+
     fun jump(id: String) {
-        val top = (offsets[id] ?: 0) - with(density) { 8.dp.roundToPx() }
-        scope.launch { scroll.animateScrollTo(top.coerceAtLeast(0)) }
+        val y = rootY[id] ?: return
+        val target = (scroll.value + (y - viewportTop[0]) - with(density) { 8.dp.roundToPx() }).coerceAtLeast(0)
+        scope.launch { scroll.animateScrollTo(target) }
     }
 
     // 载入谱面时把谱面信息表单同步成它的元数据（桌面端 chartInfo 同义）
@@ -194,6 +220,10 @@ fun RenderPanelScreen(
         Column(
             Modifier
                 .fillMaxSize()
+                .onGloballyPositioned {
+                    viewportTop[0] = it.positionInRoot().y
+                    syncOffsets()
+                }
                 .verticalScroll(scroll)
                 .padding(start = 24.dp, end = 24.dp, top = 24.dp),
         ) {
@@ -201,7 +231,7 @@ fun RenderPanelScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .onGloballyPositioned { offsets["sec-chart-info"] = it.boundsInParent().top.toInt() },
+                    .onGloballyPositioned { record("sec-chart-info", it.positionInRoot().y) },
             ) {
                 ChartHero(entry = chartEntry, onPick = onPickChart)
                 if (chartEntry != null) {
@@ -214,6 +244,7 @@ fun RenderPanelScreen(
 
             // ── 「渲染」组（hero 后面第一组：桌面端把间距放宽到 32 dp） ──
             Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth().onGloballyPositioned { record("grp-render", it.positionInRoot().y) }) {
             DprGroup("渲染") {
                 renderSections.forEachIndexed { index, section ->
                     RenderSection(
@@ -222,6 +253,7 @@ fun RenderPanelScreen(
                         offsets = offsets,
                         first = index == 0,
                         revision = configRevision,
+                        onPositioned = { id, y -> record(id, y) },
                         presetRow = if (section.id == "sec-preset") {
                             {
                                 PresetSection(
@@ -260,6 +292,8 @@ fun RenderPanelScreen(
                     )
                 }
             }
+            }
+            Box(Modifier.fillMaxWidth().onGloballyPositioned { record("grp-chart", it.positionInRoot().y) }) {
             DprGroup("谱面") {
                 chartSections.forEachIndexed { index, section ->
                     RenderSection(
@@ -268,8 +302,10 @@ fun RenderPanelScreen(
                         offsets = offsets,
                         first = index == 0,
                         revision = configRevision,
+                        onPositioned = { id, y -> record(id, y) },
                     )
                 }
+            }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -421,10 +457,12 @@ private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
         ) {
             val cover = entry?.illustrationPath
             if (cover != null) {
-                ChartBackdrop(cover)
+                // 背景图/遮罩必须用 matchParentSize：fillMaxSize 在无界高度下会退回
+                // 按曲绘自身宽高比（2048:1080）撑高整个横幅，把 168dp 的横幅拉成半屏。
+                ChartBackdrop(cover, Modifier.matchParentSize())
                 // 纵向：底部 base 全不透明，向上 65% 处透明
                 Box(
-                    Modifier.fillMaxSize().background(
+                    Modifier.matchParentSize().background(
                         Brush.verticalGradient(
                             0f to Phi.BgBase.copy(alpha = 0f),
                             0.35f to Phi.BgBase.copy(alpha = 0f),
@@ -434,7 +472,7 @@ private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
                 )
                 // 横向：base 0% → 42% 处 55% → 100% 透明
                 Box(
-                    Modifier.fillMaxSize().background(
+                    Modifier.matchParentSize().background(
                         Brush.horizontalGradient(
                             0f to Phi.BgBase,
                             0.42f to Phi.BgBase.copy(alpha = 0.55f),
@@ -558,7 +596,7 @@ private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
 
 /** 横幅背景：曲绘糊成色斑（`opacity: 0.55`，见 ChartHero）。 */
 @Composable
-private fun ChartBackdrop(path: String) {
+private fun ChartBackdrop(path: String, modifier: Modifier = Modifier) {
     var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(path) {
         bitmap = withContext(Dispatchers.IO) {
@@ -569,7 +607,7 @@ private fun ChartBackdrop(path: String) {
         Image(
             bitmap = it,
             contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier,
             contentScale = ContentScale.Crop,
             alpha = 0.55f,
         )
@@ -639,13 +677,14 @@ private fun RenderSection(
     offsets: MutableMap<String, Int>,
     first: Boolean,
     revision: Int = 0,
+    onPositioned: (String, Float) -> Unit = { _, _ -> },
     presetRow: (@Composable () -> Unit)? = null,
 ) {
     val open = collapsed[section.id] != true
     Column(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { offsets[section.id] = it.boundsInParent().top.toInt() }
+            .onGloballyPositioned { onPositioned(section.id, it.positionInRoot().y) }
             .padding(top = if (first) 0.dp else 16.dp),
     ) {
         if (!first) {
@@ -714,7 +753,7 @@ private fun FieldGrid(fields: List<FieldDef>) {
         CfgCell(
             label = f.label,
             full = f.key in wideKeys,
-            control = { FieldControl(f) },
+            control = { FieldCell(f) },
         )
     }
     DprConfigGrid(cells = cells, preferColumns = 3)
@@ -722,12 +761,127 @@ private fun FieldGrid(fields: List<FieldDef>) {
 
 // ───────────────────────── 字段控件 ─────────────────────────
 
+/** 桌面端 `DebugFieldSettings.vue` 的项（顺序即写回名单的顺序）。 */
+private val LINE_DEBUG_FIELDS = listOf(
+    "id" to "判定线序号", "parent" to "父判定线", "height" to "判定线高度", "ulp" to "精度警告",
+    "z" to "层级", "aui" to "界面归属", "anchor" to "锚点", "kind" to "类型", "rot" to "角度",
+)
+private val NOTE_DEBUG_FIELDS = listOf(
+    "line" to "判定线序号", "time" to "判定时刻", "height" to "判定线高度", "base" to "高度差",
+    "angle" to "角度", "speed" to "速度", "above" to "所在侧", "fake" to "假按键",
+)
+
+/**
+ * 一个字段：普通字段直接画控件；桌面端三级菜单（`PhiSubMenu`）的字段在行尾多一枚齿轮
+ * （开关型只有开着才出；`gearAlways` 的输入框常驻），点开是半透明微调弹窗。
+ */
 @Composable
-private fun FieldControl(field: FieldDef) {
+private fun FieldCell(field: FieldDef) {
+    var textValue by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
+    val debugGear = field.key == "chartDebugNote" || field.key == "chartDebugLine"
+    val showGear = when {
+        field.children.isNotEmpty() -> field.gearAlways || textValue == "true"
+        debugGear -> (textValue.toDoubleOrNull() ?: 0.0) > 0.0
+        else -> false
+    }
+    var dialogOpen by remember { mutableStateOf(false) }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (showGear) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { dialogOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Settings,
+                    contentDescription = "微调",
+                    tint = Phi.TextTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            FieldControl(field) { textValue = it }
+        }
+    }
+
+    if (dialogOpen) {
+        val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+        val dialogMax = (screenWidth * 0.6f).coerceAtLeast(320.dp)
+        when (field.key) {
+            "chartDebugNote" -> DebugFieldDialog(field, NOTE_DEBUG_FIELDS, dialogMax) { dialogOpen = false }
+            "chartDebugLine" -> DebugFieldDialog(field, LINE_DEBUG_FIELDS, dialogMax) { dialogOpen = false }
+            else -> SubMenuDialog(field, dialogMax) { dialogOpen = false }
+        }
+    }
+}
+
+/** 齿轮微调弹窗：88% 半透明底、居中标题、条目一行两个（桌面端 `PhiSubMenu` 弹窗同款）。 */
+@Composable
+private fun SubMenuDialog(field: FieldDef, maxWidth: Dp, onDismiss: () -> Unit) {
+    PhiDialog(
+        title = field.label,
+        onDismissRequest = onDismiss,
+        maxWidth = maxWidth,
+        actions = {},
+    ) {
+        val cells = field.children.map { child ->
+            CfgCell(
+                label = child.label,
+                full = child.key in wideKeys,
+                control = { FieldCell(child) },
+            )
+        }
+        DprConfigGrid(cells = cells, preferColumns = 2)
+    }
+}
+
+/** 调试文本弹窗：勾选项拼成逗号名单写回 `chartDebugLineFields` / `chartDebugNoteFields`。 */
+@Composable
+private fun DebugFieldDialog(
+    field: FieldDef,
+    items: List<Pair<String, String>>,
+    maxWidth: Dp,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    fun tokens(v: String) = v.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    var current by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
+    val on = tokens(current).toSet()
+    fun toggle(name: String, checked: Boolean) {
+        val set = tokens(current).toMutableSet()
+        if (checked) set.add(name) else set.remove(name)
+        val next = items.map { it.first }.filter { it in set }.joinToString(",")
+        current = next
+        RenderConfigData.set(field.key, next)
+        RenderConfigData.save(context)
+    }
+    PhiDialog(
+        title = field.label,
+        onDismissRequest = onDismiss,
+        maxWidth = maxWidth,
+        actions = {},
+    ) {
+        val cells = items.map { (name, label) ->
+            CfgCell(label = label, control = { TogglePair(name in on, onChange = { toggle(name, it) }) })
+        }
+        DprConfigGrid(cells = cells, preferColumns = 2)
+    }
+}
+
+@Composable
+private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) {
     val context = LocalContext.current
     var value by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
     fun commit(v: Any) {
         value = v.toString()
+        onValueChange(value)
         RenderConfigData.set(field.key, v)
         RenderConfigData.save(context)
         // 与设置页重叠的几项反写过去，避免两页显示不一致。
