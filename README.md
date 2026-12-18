@@ -61,6 +61,38 @@ Mil-Recorder（Maturing-Etern，GPL-3.0，基于 easy-phi 的 Milthm 渲染器�
 
 ## 构建方式
 
+### Android 版（本仓库主要用途）
+
+需要 JDK 21、Android SDK（`platforms;android-36`、build-tools 36.x）、NDK（r29）、`cargo-ndk`，以及 Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`。
+
+**方式一：GitHub Actions（推荐）** —— 推送到 `main` 自动触发 `.github/workflows/android.yml`，编译两个 ABI 的原生库并打包 APK，到 Actions 页面对应 run 的 artifact 下载（`DPRecorder-<run>-dual-abi`，内含 `app-debug.apk`）。也可在 Actions 页面手动 `Run workflow`。
+
+**方式二：本地构建**
+
+```bash
+# 0) 首次构建先给旧 fork 依赖做地址重写（否则 cargo 拉 404），见 android/README.md §4.2
+
+# 1) 两个 ABI 的 libdps_engine.so → android/app/src/main/jniLibs/<abi>/
+cargo ndk -t arm64-v8a   -o android/app/src/main/jniLibs build -p dps-android --release
+cargo ndk -t armeabi-v7a -o android/app/src/main/jniLibs build -p dps-android --release
+
+# 2) 从 NDK sysroot 拷 libc++_shared.so（两个 ABI 各一份，缺了会一打开就闪退）
+NDK=$ANDROID_NDK_HOME
+cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+   android/app/src/main/jniLibs/arm64-v8a/
+cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" \
+   android/app/src/main/jniLibs/armeabi-v7a/
+
+# 3) 打包 APK
+cd android && ./gradlew assembleDebug
+# 产物: android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+- `local.properties` 里写 `sdk.dir=<Android SDK 路径>`；`.so`、`local.properties`、`build/` 都不进仓库。
+- 更详细的移植说明、已知限制与排查见 [`android/README.md`](android/README.md)。
+
+### 桌面端（与上游一致）
+
 需要 Windows 10/11 (x64)、Rust（MSVC target）、Microsoft C++ Build Tools、WebView2 Runtime、Node.js 20.19+ 或 22.12+ + pnpm。**出片**用的 `ffmpeg.exe` 不用预装：程序没检测到时会提示「尝试下载 FFmpeg」，自动放进程序目录的 `ffmpeg\`（也可以自己放到程序目录、`PATH`，或在设置里指定路径）。
 
 初次构建按顺序走：
@@ -82,7 +114,6 @@ cargo tauri build               # 出安装包 → <仓库根>\target\release\bu
 - 只编 Rust 后端：`cargo build -p dpr` → `target\debug\DPRecorder.exe`；无界面渲染：`DPRecorder.exe --render -i <谱面.pez|.json> -o <输出目录>`；批量 / 监视：`--batch <目录>` / `--watch <目录>`（可加 `-o` / `-c` 透传给每张谱面）；另有 `--preview` / `--play` / `--tweakoffset`。
 - 预览窗口：`cargo build -p dpr` 之后由界面里的「预览」拉起（入口是 `DPRecorder.exe dpe-preview --input <谱面>`，用法见 `DPRecorder.exe dpe-preview --help`）。
 - 只要引擎：`cargo build -p dps-main` → `target\debug\DPSimulator.exe`；谱面格式转换：`cargo run -p prpr-pbc -- <输入> <输出.pbc>`。
-- Android APK：工程在 `android/`（Gradle 8.13 + Kotlin / Compose），原生库由 `DPS/dps-android` 编出 `libdps_engine.so`。需要 JDK 21、Android SDK（`platforms;android-36`、build-tools 36.x）、NDK（r29）、`cargo-ndk` 以及 Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`。按 `android/README.md` 把两个 ABI 的 `libdps_engine.so` 与 NDK 的 `libc++_shared.so` 放进 `android/app/src/main/jniLibs/<abi>/`，再在 `android/` 里 `gradlew assembleDebug`（或 `assembleRelease`）；SDK 路径写 `local.properties` 的 `sdk.dir`。仓库自带 GitHub Actions（`.github/workflows/android.yml`），推送到 `main` 会自动构建双 ABI APK 并上传 artifact（`DPRecorder-<run>-dual-abi`）。`.so`、`local.properties`、`build/` 都不进仓库。
 - `cargo build -p dpr` 默认是 dev 形态（不把前端打进 exe，加载 `devUrl`，要配合 `pnpm dev`）；正式形态带 `--features custom-protocol`，`cargo tauri build` 就是。改过前端要先 `pnpm build` 才会进 exe。
 - `prpr-avc` 需要的 FFmpeg 静态库**不在仓库里**（见上面第 1 步，`DPS/prpr-avc/static-lib/<TARGET>/`，可用 `PRPR_AVC_LIBS` 覆盖），缺了编不过。
 - `macroquad`、`miniquad`、`sasa` 三个 fork 的上游仓库已不可访问，源码随仓库放在 `DPS/vendor/`，根 `Cargo.toml` 用 `[patch]` 指过去（来源与 commit 见 `DPS/vendor/README.md`）。各子 crate 不用改依赖写法；升级这几个库时替换 `DPS/vendor/` 内容并更新 `Cargo.lock`。
