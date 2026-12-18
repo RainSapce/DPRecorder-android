@@ -140,7 +140,7 @@ object AudioMuxMedia {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 val pcm = toFloat(buf, enc)
-                                out.addAll(pcm)
+                                pcm.forEach { out.add(it) }
                             }
                         }
                         val eof = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -261,7 +261,7 @@ object AudioMuxMedia {
                             val frames = min(AAC_FRAME, (mix.size - pos) / CHANNELS)
                             buf.order(ByteOrder.LITTLE_ENDIAN)
                             for (i in 0 until frames * CHANNELS) {
-                                buf.putShort((mix[pos + i].coerceIn(-1f, 1f) * 32767).toShort())
+                                buf.putShort((mix[pos + i].coerceIn(-1f, 1f) * 32767).toInt().toShort())
                             }
                             enc.queueInputBuffer(idx, 0, frames * CHANNELS * 2, pts, 0)
                             pos += frames * CHANNELS
