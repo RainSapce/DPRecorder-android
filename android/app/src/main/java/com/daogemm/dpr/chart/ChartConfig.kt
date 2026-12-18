@@ -128,6 +128,20 @@ object ChartConfig {
         "chartModCopyOffset" to Kind.Number,
         "chartModRandomPos" to Kind.Bool,
         "chartModRandomPosRange" to Kind.Number,
+        // 旋转式 / 扫线式谱面（与纯配置同级的整谱重排），桌面端 chart_config.rs 同一份白名单。
+        "rotaryChart" to Kind.Bool,
+        "rotaryChartSpeed" to Kind.Number,
+        "rotaryChartRadius" to Kind.Number,
+        "rotaryChartOverlap" to Kind.Bool,
+        "rotaryChartOffset" to Kind.Number,
+        "rotaryChartArc" to Kind.Bool,
+        "sweepChart" to Kind.Bool,
+        "sweepChartSpeed" to Kind.Number,
+        "sweepChartSafe" to Kind.Number,
+        "sweepChartWindow" to Kind.Number,
+        "sweepChartFade" to Kind.Number,
+        "sweepChartEarlyAlpha" to Kind.Number,
+        "sweepChartHintDirection" to Kind.Bool,
     )
 
     /**

@@ -140,7 +140,9 @@ fun RenderPanelScreen(
         RenderConfigData.set("info.composer", e.composer)
         RenderConfigData.set("info.charter", e.charter)
         RenderConfigData.set("info.illustrator", e.illustrator)
-        RenderConfigData.set("difficulty", chartLevelText(e))
+        // difficulty 是「自定义难度文本」，留空由加载页用 info.difficulty 自己拼成
+        // 「大号 Lv.17 + 小号 AT」；填成完整 "AT Lv.17" 会让小号再画一个 AT（两个 AT）。
+        RenderConfigData.set("difficulty", "")
         e.level.toDoubleOrNull()?.let { RenderConfigData.set("lvl", it) }
         // FieldControl 用 remember(field.key) 只在首次组合读一次值；这里刚把谱面元数据
         // set 进去，必须 bump revision 让表单的 key(revision) 重建，否则字段保持空白。

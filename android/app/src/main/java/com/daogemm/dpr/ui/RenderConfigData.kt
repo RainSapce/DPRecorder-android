@@ -729,9 +729,14 @@ object RenderConfigData {
      * 必须在 `ChartConfig.merge` **之后**写：谱面自带的 `config.toml` 可能带着
      * `interactive = false`（DPE 生成的谱面就是），先写会被它盖掉。
      */
-    fun playEngineJsonFor(chartPath: String): String {
+    fun playEngineJsonFor(chartPath: String, autoplay: Boolean = true): String {
         val out = JSONObject(engineJsonFor(chartPath))
         out.put("interactive", true)
+        // 游玩要玩家自己打：必须关掉 AUTOPLAY，否则 Judge::update 直接走 auto_play_update
+        // 早退，玩家的点击根本不进判定 —— 表现就是「能进谱面但点不动」。
+        // 预览（自动演示）保持 autoplay=true。mods 是位掩码，NORMAL=0 / AUTOPLAY=1。
+        out.put("mods", if (autoplay) 1 else 0)
+        out.put("autoplay", autoplay)
         return out.toString()
     }
 

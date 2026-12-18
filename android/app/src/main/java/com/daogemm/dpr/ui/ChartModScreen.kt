@@ -69,6 +69,8 @@ private data class ParamSpec(
     val label: String,
     val default: Any,
     val options: List<String>? = null,
+    /** true = 用 ✅/❌ 开关（布尔参数），否则用数字/下拉输入框。 */
+    val isBool: Boolean = false,
 )
 
 /** 按键类型。注意必须定义在 [MOD_SPECS] 之前：顶层属性按文件顺序初始化。 */
@@ -149,6 +151,8 @@ fun ChartModScreen(
     // ── 互斥的几大类 ──
     var pureConfig by remember { mutableStateOf(false) }
     var hide by remember { mutableStateOf(false) }
+    var rotary by remember { mutableStateOf(false) }
+    var sweep by remember { mutableStateOf(false) }
     var arrange by remember { mutableStateOf(false) }
     var merge by remember { mutableStateOf(false) }
 
@@ -173,6 +177,19 @@ fun ChartModScreen(
         params["chartModArrangeGap"] = 0.1
         params["chartModArrangeLineY"] = 0.1
         params["chartModArrangeSpeed"] = 3.0
+        // 旋转式谱面（与纯配置同级的整谱重排）
+        params["rotaryChartSpeed"] = 150.0
+        params["rotaryChartRadius"] = 0.35
+        params["rotaryChartOverlap"] = true
+        params["rotaryChartOffset"] = 0.06
+        params["rotaryChartArc"] = true
+        // 扫线式谱面
+        params["sweepChartSpeed"] = 0.55
+        params["sweepChartSafe"] = 0.28
+        params["sweepChartWindow"] = 0.4
+        params["sweepChartFade"] = 0.5
+        params["sweepChartEarlyAlpha"] = 1.0
+        params["sweepChartHintDirection"] = true
     }
 
     // ── 输出 ──
@@ -216,13 +233,15 @@ fun ChartModScreen(
     /** 开关互斥：打开 [which]，把同组的其它几类关掉。 */
     fun exclusive(which: String) {
         when (which) {
-            "pure" -> { hide = false; arrange = false; merge = false; modOn.clear(); order.clear() }
-            "hide" -> { pureConfig = false; arrange = false; merge = false; modOn.clear(); order.clear() }
-            "arrange" -> { pureConfig = false; hide = false; merge = false; modOn.clear(); order.clear() }
-            "merge" -> { pureConfig = false; hide = false; arrange = false; modOn.clear(); order.clear() }
+            "pure" -> { hide = false; rotary = false; sweep = false; arrange = false; merge = false; modOn.clear(); order.clear() }
+            "hide" -> { pureConfig = false; rotary = false; sweep = false; arrange = false; merge = false; modOn.clear(); order.clear() }
+            "rotary" -> { pureConfig = false; hide = false; sweep = false; arrange = false; merge = false; modOn.clear(); order.clear() }
+            "sweep" -> { pureConfig = false; hide = false; rotary = false; arrange = false; merge = false; modOn.clear(); order.clear() }
+            "arrange" -> { pureConfig = false; hide = false; rotary = false; sweep = false; merge = false; modOn.clear(); order.clear() }
+            "merge" -> { pureConfig = false; hide = false; rotary = false; sweep = false; arrange = false; modOn.clear(); order.clear() }
             else -> {
                 // 按键那一类：一旦开了其中任何一项，上面几个整张重排的都得关掉
-                pureConfig = false; hide = false; arrange = false; merge = false
+                pureConfig = false; hide = false; rotary = false; sweep = false; arrange = false; merge = false
             }
         }
     }
@@ -245,12 +264,14 @@ fun ChartModScreen(
     }
 
     fun canGenerate(): Boolean =
-        selected.isNotEmpty() && (pureConfig || hide || arrange || merge || activeKeys().isNotEmpty())
+        selected.isNotEmpty() && (pureConfig || hide || rotary || sweep || arrange || merge || activeKeys().isNotEmpty())
 
     fun buildLabels(): List<String> = when {
         pureConfig -> listOf("纯配置谱面")
         merge -> listOf("谱面融合")
         hide -> listOf("隐藏按键")
+        rotary -> listOf("旋转式谱面")
+        sweep -> listOf("扫线式谱面")
         arrange -> listOf("陈列按键")
         else -> activeKeys().mapNotNull { key -> MOD_SPECS.firstOrNull { it.key == key }?.label }
     }
@@ -263,6 +284,18 @@ fun ChartModScreen(
             return o
         }
         if (hide) { o.put("chartModHide", true); return o }
+        if (rotary) {
+            o.put("rotaryChart", true)
+            listOf("rotaryChartSpeed", "rotaryChartRadius", "rotaryChartOverlap", "rotaryChartOffset", "rotaryChartArc")
+                .forEach { o.put(it, params[it]) }
+            return o
+        }
+        if (sweep) {
+            o.put("sweepChart", true)
+            listOf("sweepChartSpeed", "sweepChartSafe", "sweepChartWindow", "sweepChartFade", "sweepChartEarlyAlpha", "sweepChartHintDirection")
+                .forEach { o.put(it, params[it]) }
+            return o
+        }
         if (arrange) {
             o.put("chartModArrange", true)
             o.put("chartModArrangeGap", params["chartModArrangeGap"])
@@ -389,6 +422,12 @@ fun ChartModScreen(
                 )
                 ModRow("隐藏按键", hide, null, false, emptyList(), params,
                     onToggle = { on -> if (on) exclusive("hide"); hide = on }, onParam = { _, _ -> })
+                ModRow("旋转式谱面", rotary, null, true, PARAMS_ROTARY, params,
+                    onToggle = { on -> if (on) exclusive("rotary"); rotary = on },
+                    onParam = { k, v -> params[k] = v })
+                ModRow("扫线式谱面", sweep, null, true, PARAMS_SWEEP, params,
+                    onToggle = { on -> if (on) exclusive("sweep"); sweep = on },
+                    onParam = { k, v -> params[k] = v })
                 ModRow("陈列按键", arrange, null, true,
                     listOf(
                         ParamSpec("chartModArrangeGap", "间距", 0.1),
@@ -449,6 +488,25 @@ private val PARAMS_PURE = listOf(
     "pureConfigChartSideLines", "pureConfigChartSideX", "pureConfigChartAngle",
     "pureConfigChartNoise", "pureConfigChartNoiseHeight", "pureConfigChartNoiseWidth",
     "pureConfigChartNoiseTime", "pureConfigChartNoiseDelay",
+)
+
+/** 旋转式谱面参数：开关与默认值同桌面端 defaults.json。 */
+private val PARAMS_ROTARY = listOf(
+    ParamSpec("rotaryChartSpeed", "角速度", 150.0),
+    ParamSpec("rotaryChartRadius", "圆半径", 0.35),
+    ParamSpec("rotaryChartOverlap", "重叠按键", true, isBool = true),
+    ParamSpec("rotaryChartOffset", "多押偏移", 0.06),
+    ParamSpec("rotaryChartArc", "弧线长条", true, isBool = true),
+)
+
+/** 扫线式谱面参数。 */
+private val PARAMS_SWEEP = listOf(
+    ParamSpec("sweepChartSpeed", "扫动速度", 0.55),
+    ParamSpec("sweepChartSafe", "安全区", 0.28),
+    ParamSpec("sweepChartWindow", "浮现结束", 0.4),
+    ParamSpec("sweepChartFade", "浮现开始", 0.5),
+    ParamSpec("sweepChartEarlyAlpha", "未轮到透明度", 1.0),
+    ParamSpec("sweepChartHintDirection", "双押提示方向", true, isBool = true),
 )
 
 private val PARAMS_PURE_NOISE = setOf(
@@ -613,10 +671,10 @@ private fun ParamCell(
         )
         Box(Modifier.weight(1f)) {
             val options = spec.options
-            if (options != null) {
-                OptionField(value.toString(), options, disabled, onChange)
-            } else {
-                NumberField(value?.toString() ?: "", disabled, onChange)
+            when {
+                spec.isBool -> TogglePair(value == true) { onChange(it) }
+                options != null -> OptionField(value.toString(), options, disabled, onChange)
+                else -> NumberField(value?.toString() ?: "", disabled, onChange)
             }
         }
     }

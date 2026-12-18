@@ -159,7 +159,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         NativeEngine.loadChart(
             entry.path,
             NativeEngine.GameMode.NORMAL,
-            RenderConfigData.playEngineJsonFor(entry.path),
+            RenderConfigData.playEngineJsonFor(entry.path, autoplay = false),
             Float.NaN,
             Float.NaN,
         )
