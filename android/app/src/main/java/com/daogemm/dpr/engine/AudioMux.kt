@@ -52,14 +52,9 @@ object AudioMux {
             Log.w(TAG, "没有可用音轨（music=${music?.absolutePath}, sfx=${sfx?.absolutePath}），输出无声视频")
             return copy(video, out)
         }
-        val ffmpeg = Ffmpeg.ensure(context)
-            ?: return "ffmpeg 解不出来（assets 读取失败，看 logcat 里的 Ffmpeg 标签）"
-
-        // 依次退让：完整混音 → 只混音乐 → 只混打击音。
-        //
-        // 以前任何一条轨出错就静默退成无声视频，结果成片画面正常、一点声音都没有，
-        // 还完全查不出是哪一层挂的（logcat 里只有一行 w 级别的 mux failed）。
-        // 现在每一层失败都记 e 级日志，并且真的会退到「只混音乐」这条老路上去试。
+        // 用 Android 原生 MediaCodec / MediaMuxer 混音（APK 里没有打包 ffmpeg 二进制，
+        // Ffmpeg.ensure 会 FileNotFoundException，导致导出收尾失败）。
+        // 依次退让：完整混音 → 只混音乐 → 只混打击音，任何一条成功就用它。
         val order = mutableListOf<Pair<File?, File?>>()
         if (musicFile != null && sfxFile != null) order += musicFile to sfxFile
         if (musicFile != null) order += musicFile to null
@@ -67,7 +62,7 @@ object AudioMux {
 
         var last = ""
         for ((m, s) in order) {
-            val err = muxOnce(ffmpeg, video, m, s, startSec, durationSec, volume, out)
+            val err = AudioMuxMedia.mux(video, m, s, startSec, durationSec, volume, out)
             if (err == null) {
                 Log.i(TAG, "mux ok: music=${m?.name ?: "-"} sfx=${s?.name ?: "-"}")
                 return null
