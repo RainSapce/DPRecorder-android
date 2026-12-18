@@ -64,10 +64,7 @@ object RenderConfigData {
     // 这两个键仍保留在配置里（隐藏槽位），供批量页与导出规格读取固定值。
     private val resolutions = listOf("1920x1080")
     private val fpsOptions = listOf("60")
-    // 安卓 GLES 的多重采样 FBO 解析不出来，2x 以上只会让文字变竖条纹、背景发黑，
-    // 所以这里只留「关 / FXAA」两档；FXAA 是安卓唯一可用的抗锯齿，默认开，
-    // 否则噪域边界 / 判定线全是白色锯齿（与 phira-pro 的平滑细边界差很远）。
-    private val antiAliasingOptions = listOf("关", "FXAA (快速近似)")
+    private val antiAliasingOptions = listOf("关", "FXAA (快速近似)", "2x多重采样", "4x多重采样", "8x多重采样", "16x多重采样")
     private val encoderOptions = listOf("兼容 - AVC/H.264", "高压缩 - HEVC/H.265", "快速 - MPEG4 (不推荐)")
     private val challengeColors = listOf("白", "绿", "蓝", "红", "金", "彩")
     /** 桌面端 `note-types`：按键替换 / 长条填充的键型选项（存进配置时转小写）。 */
@@ -96,7 +93,7 @@ object RenderConfigData {
             ),
             FieldDef.sw("forceAspectRatio", "强制宽高比", true),
             FieldDef.sw("foldAnimation", "折叠式入场", true),
-            FieldDef.opt("antiAliasing", "抗锯齿", antiAliasingOptions, "FXAA (快速近似)"),
+            FieldDef.opt("antiAliasing", "抗锯齿", antiAliasingOptions, "8x多重采样"),
             FieldDef.opt("encoder", "编码器", encoderOptions, "兼容 - AVC/H.264"),
             FieldDef.opt("quality", "质量参数", listOf("24", "28", "35", "40"), "28"),
             FieldDef.num("aspectWidth", "宽 : 高（宽）", 16),
@@ -520,17 +517,11 @@ object RenderConfigData {
         if (prefs.getInt(KEY_SCHEMA, 1) < 3) {
             listOf("playStartTime", "playEndTime", "previewStart", "previewEnd")
                 .forEach { values[it] = 0 }
-        }
-        // v4 迁移：老配置里存着多重采样档位（"8x多重采样" 等），但安卓强制单采样，
-        // 那些档位等于没开抗锯齿 → 噪域 / 判定线一片白色锯齿。一律换成 FXAA。
-        if (prefs.getInt(KEY_SCHEMA, 1) < 4) {
-            val aa = values["antiAliasing"]?.toString().orEmpty()
-            if (aa !in antiAliasingOptions) values["antiAliasing"] = "FXAA (快速近似)"
             val obj = JSONObject()
             values.forEach { (k, v) -> obj.put(k, v) }
             prefs.edit()
                 .putString(KEY_VALUES, obj.toString())
-                .putInt(KEY_SCHEMA, 4)
+                .putInt(KEY_SCHEMA, 3)
                 .apply()
         }
     }
@@ -540,7 +531,7 @@ object RenderConfigData {
         values.forEach { (k, v) -> obj.put(k, v) }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_VALUES, obj.toString())
-            .putInt(KEY_SCHEMA, 4)
+            .putInt(KEY_SCHEMA, 3)
             .apply()
     }
 
