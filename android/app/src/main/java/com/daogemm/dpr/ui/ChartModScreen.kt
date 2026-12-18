@@ -1,5 +1,10 @@
 package com.daogemm.dpr.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Environment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.daogemm.dpr.chart.ChartConfig
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.chart.ChartRepository
@@ -196,7 +202,11 @@ fun ChartModScreen(
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
     var info by remember { mutableStateOf<String?>(null) }
 
-    val outputDir = remember { File(context.getExternalFilesDir(null) ?: context.filesDir, "dpe/modify") }
+    // 产物落到公共 Downloads：与桌面端「打开输出目录」一致，用户能直接在文件管理器里找到。
+    // targetSdk 28 走 legacy 外部存储，需 WRITE_EXTERNAL_STORAGE（生成前申请）。
+    val outputDir = remember {
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DPRecorder/修改铺面")
+    }
 
     // 没有谱面库了：要改哪张谱面就从系统文件选择器里挑（可多选，一次改一批）
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -313,11 +323,7 @@ fun ChartModScreen(
         return o
     }
 
-    fun generate() {
-        if (!canGenerate()) {
-            info = "先勾谱面，再选至少一类修改"
-            return
-        }
+    fun doGenerate() {
         info = null
         scope.launch {
             val made = mutableListOf<String>()
@@ -335,11 +341,30 @@ fun ChartModScreen(
             }
             refreshOutputs()
             info = when {
-                made.isNotEmpty() -> "已生成 ${made.size} 份：${made.joinToString("、")}"
+                made.isNotEmpty() -> "已生成 ${made.size} 份到 Downloads/DPRecorder/修改铺面：${made.joinToString("、")}"
                 firstError != null -> "生成失败：$firstError"
                 else -> "没有生成任何文件"
             }
         }
+    }
+
+    // 产物写公共 Downloads 需要存储权限（targetSdk 28）。拿到结果后再真正生成。
+    val writePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) doGenerate()
+        else info = "需要存储权限才能把谱面写到 Downloads"
+    }
+
+    fun generate() {
+        if (!canGenerate()) {
+            info = "先勾谱面，再选至少一类修改"
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) doGenerate() else writePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 
 

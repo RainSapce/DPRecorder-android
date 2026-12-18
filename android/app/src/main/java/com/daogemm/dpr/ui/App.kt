@@ -467,7 +467,8 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         session.failed?.let { android.util.Log.e("DPRecorder", "engine: $it") }
     }
 
-    // 导出对话框：单曲导出走同一条队列
+    // 导出参数对话框：点「开始导出」后立刻关掉弹窗，渲染转入右下角浮动任务条，
+    // 不阻塞界面（与桌面端 TaskStrip 一致）。进度 / 结果在任务条和「任务」页里看。
     if (showExportDialog && exportEntry != null) {
         ExportDialog(
             entry = exportEntry!!,
@@ -475,15 +476,25 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
             onStart = { spec ->
                 RenderConfigData.save(context)
                 exportQueue.enqueue(listOf(exportEntry!!), spec, clearFirst = true)
-            },
-            onDismiss = {
-                if (exportQueue.running) exportQueue.cancelActive()
                 showExportDialog = false
                 exportEntry = null
-                NativeEngine.unload()
-                session.reset()
+            },
+            onDismiss = {
+                showExportDialog = false
+                exportEntry = null
             },
         )
+    }
+
+    // 浮动渲染任务条：挂在根层、右下角，非游玩页可见；点它跳到「任务」页。
+    if (route !is Route.Play) {
+        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
+            RenderTaskStrip(
+                queue = exportQueue,
+                widthFraction = GameSettings.load(context).stripWidth / 100f,
+                onOpenTasks = { route = Route.Tasks },
+            )
+        }
     }
 }
 

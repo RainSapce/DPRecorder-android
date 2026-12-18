@@ -189,32 +189,6 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
         },
     )
 
-    fun pathCell(
-        label: String,
-        value: String,
-        action: String? = null,
-        onAction: (() -> Unit)? = null,
-    ) = CfgCell(
-        label = label,
-        labelWidth = labelW,
-        control = {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DprTextField(
-                    value = value,
-                    onValueChange = {},
-                    readOnly = true,
-                    enabled = false,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                if (action != null && onAction != null) {
-                    Spacer(Modifier.width(8.dp))
-                    DprTextButton(action, onAction, color = Phi.Accent)
-                }
-            }
-        },
-    )
-
     fun fullCell(label: String, content: @Composable () -> Unit) = CfgCell(
         label = label,
         full = true,
@@ -263,9 +237,6 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                         slider("任务条宽度", s.stripWidth.toFloat(), 15f..100f, "${s.stripWidth}%") { v ->
                             update { it.copy(stripWidth = v.toInt()) }
                         },
-                        pathCell("日志目录", dataRoot),
-                        pathCell("资源包目录", "$dataRoot/appendant（${packs.size} 个）", "刷新") { packRefresh++ },
-                        pathCell("临时目录", "$dataRoot/cache（应用缓存）"),
                     ),
                     fillControl = true,
                 )
@@ -276,30 +247,10 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 DprConfigGrid(
                     cells = listOf(
                         textCell("FFmpeg 路径", "系统内置 MediaCodec（无需 FFmpeg）"),
-                        pathCell("输出目录", "Movies/DPRecorder（系统相册）", "打开相册") {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW).apply {
-                                        type = "video/*"
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
-                            }
-                        },
-                        pathCell("预设目录", "$dataRoot/configs"),
-                        pathCell("临时文件目录", "$dataRoot/cache"),
                         textCell("AVC 编码器", if (encoders.first) "系统 MediaCodec（可用）" else "不可用"),
                         textCell("HEVC 编码器", if (encoders.second) "系统 MediaCodec（可用）" else "不可用"),
                         textCell("MPEG-4 编码器", if (encoders.third) "系统 MediaCodec（可用）" else "不可用"),
                     ),
-                    fillControl = true,
-                )
-            }
-
-            // ── 三、DPE ──
-            DprPlainGroup(title = "DPE") {
-                DprConfigGrid(
-                    cells = listOf(pathCell("DPE 输出目录", "Movies/DPRecorder（与 DPR 共用）")),
                     fillControl = true,
                 )
             }

@@ -1,14 +1,22 @@
 package com.daogemm.dpr.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -18,12 +26,10 @@ import com.daogemm.dpr.engine.ExportSpec
 import com.daogemm.dpr.engine.ExportStatus
 
 /**
- * 单曲导出对话框：参数 → 进度 → 结果。
+ * 单曲导出参数对话框：定位为纯 1080P60 自动渲染，分辨率 / 帧率不给选项。
  *
- * 三个页面共用 [PhiDialog] 那层皮（直角、88% 深底、居中标题、右对齐文字按钮），
- * 和桌面端所有弹窗一致；控件也换成桌面端那套分段选择（[PhiSegmented]）与细进度条
- * （[PhiProgressBar]），不再用 Material 的 `AlertDialog` / `FilterChip`
- * —— 后者的圆角胶囊和浅色描边跟这套深色直角界面完全不搭。
+ * 与桌面端一致：点「开始导出」后立即关掉弹窗，渲染转入右下角的浮动任务条
+ * ([RenderTaskStrip])，不阻塞界面；进度 / 结果都在任务条和「任务」页里看。
  */
 @Composable
 fun ExportDialog(
@@ -32,72 +38,6 @@ fun ExportDialog(
     onStart: (ExportSpec) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // 只认「本次对话框打开之后」入队的任务。否则同一个谱面第二次点渲染时，
-    // dialogTask 会命中上一次的 DONE 任务，对话框直接跳到「导出完成」，
-    // 参数页再也不出现（= 渲染一次之后无法再渲染）。
-    val openedEpoch = remember { queue.epoch }
-    val task = if (queue.epoch > openedEpoch) queue.dialogTask else null
-    val relevant = task?.chart?.path == entry.path
-
-    // ── 结果页 ──
-    if (relevant && task!!.status in setOf(ExportStatus.DONE, ExportStatus.FAILED, ExportStatus.CANCELED)) {
-        val success = task.status == ExportStatus.DONE
-        val canceled = task.status == ExportStatus.CANCELED
-        PhiDialog(
-            title = if (success) "导出完成" else if (canceled) "导出已取消" else "导出失败",
-            onDismissRequest = onDismiss,
-            actions = { PhiDialogButton("好", onDismiss, primary = true) },
-        ) {
-            PhiDialogLine(entry.name)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                when {
-                    success -> "已保存到相册 · ${task.outputUri.substringAfterLast('/')}"
-                    canceled -> "已停止本次导出，临时文件已清理。"
-                    else -> task.error.ifBlank { "未知错误" }
-                },
-                color = if (success || canceled) Phi.TextSecondary else Phi.Error,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-        }
-        return
-    }
-
-    // ── 进度页（导出中不允许关闭）──
-    if (relevant && task!!.status in setOf(ExportStatus.LOADING, ExportStatus.RUNNING)) {
-        val pct = if (task.total > 0) task.frame.toFloat() / task.total else 0f
-        PhiDialog(
-            title = when {
-                task.status == ExportStatus.LOADING -> "正在装载"
-                // 画面早编完了，这时候在跑 ffmpeg 混音轨
-                task.muxing -> "正在合并音频"
-                else -> "正在导出"
-            },
-            onDismissRequest = null,
-            actions = { PhiDialogButton("取消", { queue.cancelActive() }) },
-        ) {
-            PhiDialogLine(entry.name)
-            Spacer(Modifier.height(4.dp))
-            PhiDialogLine("${task.spec.width} × ${task.spec.height} · ${task.spec.fps} fps")
-            Spacer(Modifier.height(14.dp))
-            PhiProgressBar(if (task.muxing) 1f else pct)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                when {
-                    task.muxing -> "${task.total} 帧已完成，正在写入音轨"
-                    task.total > 0 -> "${task.frame} / ${task.total} 帧  ·  ${(pct * 100).toInt()}%"
-                    else -> "准备中…"
-                },
-                color = Phi.TextTertiary,
-                fontSize = 11.sp,
-            )
-        }
-        return
-    }
-
-    // ── 参数页：定位为纯 1080P60 自动渲染，分辨率 / 帧率不再给选项 ──
-    // 编码器与质量参数仍从渲染面板读取，这两项固定写死。
     val exportWidth = 1920
     val exportHeight = 1080
     val exportFps = 60
@@ -112,7 +52,6 @@ fun ExportDialog(
             PhiDialogButton("开始导出", { onStart(spec()) }, primary = true)
         },
     ) {
-        // 谱名 + 难度那一行：桌面端弹窗正文是纯白标题色的下一档，这里用次级色。
         Text(
             entry.name,
             color = Phi.Text,
@@ -124,15 +63,80 @@ fun ExportDialog(
         PhiDialogLine("${chartLevelText(entry)} · 1080P · 60fps")
         Spacer(Modifier.height(16.dp))
         PhiDialogLine("固定输出：1920 × 1080 · 60 fps")
-
+        Spacer(Modifier.height(4.dp))
         if (queue.running) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            PhiDialogLine("已有导出任务在进行，本次会排在后面执行。")
+        }
+    }
+}
+
+/**
+ * 浮动渲染任务条 —— 桌面端 `TaskStrip.vue` 的复刻。
+ *
+ * 挂在 App 根层，右下角；只要有活跃任务（装载 / 导出 / 排队 / 合并音轨）就显示：
+ * 左侧曲绘，右侧第一行曲名 + 难度徽章、第二行细进度条。整条可点，跳到「任务」页；
+ * 右端一个取消按钮，停掉当前任务。任务结束后自动消失，结果在任务页 / 通知栏看。
+ * 宽度按设置里的「任务条宽度」百分比。
+ */
+@Composable
+fun RenderTaskStrip(queue: ExportQueue, widthFraction: Float, onOpenTasks: () -> Unit) {
+    val task = queue.dialogTask ?: return
+    if (task.status in setOf(ExportStatus.DONE, ExportStatus.FAILED, ExportStatus.CANCELED)) return
+
+    val pct = if (task.total > 0) task.frame.toFloat() / task.total else 0f
+    val indeterminate = task.status == ExportStatus.LOADING || task.muxing || task.total <= 0
+
+    Box(
+        Modifier
+            .fillMaxWidth(widthFraction.coerceIn(0.2f, 1f))
+            .padding(16.dp)
+            .background(Phi.BgSurface.copy(alpha = 0.88f), RectangleShape)
+            .border(0.5.dp, Phi.Border3, RectangleShape)
+            .clickable { onOpenTasks() },
+    ) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(width = 56.dp, height = 32.dp)
+                    .background(Phi.BgPage, RectangleShape)
+                    .border(0.5.dp, Phi.Border3, RectangleShape),
+            ) {
+                CoverImage(task.chart.illustrationPath, Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    task.chart.name,
+                    color = Phi.Text,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                PhiProgressBar(
+                    if (indeterminate) 0.35f else pct,
+                    Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
-                "已有导出任务在进行，本次会排在后面执行。",
-                color = Phi.Warning,
+                when {
+                    task.muxing -> "合并音频"
+                    task.status == ExportStatus.LOADING -> "装载中"
+                    task.status == ExportStatus.QUEUED -> "排队中"
+                    else -> "${(pct * 100).toInt()}%"
+                },
+                color = Phi.Accent,
                 fontSize = 11.sp,
             )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "取消",
+                color = Phi.Error,
+                fontSize = 11.sp,
+                modifier = Modifier.clickable { queue.cancel(task.id) },
+            )
         }
-        Spacer(Modifier.height(4.dp))
     }
 }

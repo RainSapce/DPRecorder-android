@@ -4,6 +4,9 @@
     <!-- 引擎的网络功能（检查更新、在线谱面）全部走 reqwest；DNS/HTTP 需要这条。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 谱面修改的产物写到公共 Downloads。targetSdk 28 下走 legacy 外部存储，需此权限（运行时申请）。 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+
     <!-- 游玩时的判定震动（可选，缺失时引擎静默跳过）。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
