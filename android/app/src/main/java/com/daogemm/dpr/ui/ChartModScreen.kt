@@ -672,7 +672,7 @@ private fun ParamCell(
         Box(Modifier.weight(1f)) {
             val options = spec.options
             when {
-                spec.isBool -> TogglePair(value == true) { onChange(it) }
+                spec.isBool -> TogglePair(value == true, onChange = { onChange(it) })
                 options != null -> OptionField(value.toString(), options, disabled, onChange)
                 else -> NumberField(value?.toString() ?: "", disabled, onChange)
             }
