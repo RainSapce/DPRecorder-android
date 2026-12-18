@@ -813,13 +813,14 @@ pub async fn run() -> Result<()> {
             }
         }
 
-        // 完全空闲（没在游玩、没在导出）时把引擎降到 ~30fps：之前 idle 也跟 vsync 跑满
+        // 完全空闲（没在游玩、没在导出）时把引擎降到 ~60fps：之前 idle 也跟 vsync 跑满
         // 120fps，清屏 + next_frame 每帧都走，持续吃掉一个 CPU 核和 GPU 带宽，和 Compose
         // 界面线程抢资源 —— 表现为设置/渲染页列表滑动卡顿、MIUI 一直报 critical jank。
+        // 30fps 虽然更省，但高刷屏上看静止画面会有明显顿挫；60fps 是流畅度与占用的折中。
         // 游玩 / 导出时保持满速（那两种必须跟 vsync），只限空闲帧。
         if main.is_none() && export.is_none() {
             let elapsed = now_frame.elapsed();
-            const IDLE_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+            const IDLE_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
             if elapsed < IDLE_FRAME {
                 std::thread::sleep(IDLE_FRAME - elapsed);
             }
