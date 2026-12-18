@@ -8,6 +8,13 @@ pub struct TimeManager {
     pub force: f64,
     wait: f64,
 
+    /// 固定时间覆盖（离线导出用）：Some 时 [Self::now] 直接返回它，完全脱离墙钟。
+    /// 桌面端 DPR 的渲染用 `TimeManager::manual` 注入帧时间，Android 复用已加载的 Main
+    /// 不能换 TimeManager，于是用这个字段达到同样效果 —— 否则导出批量渲染几十帧不等
+    /// vsync，墙钟几乎不动而 `seek_to` 每帧前跳 1/60，帧内 `now()` 会漂移，判定时刻
+    /// 抖动，表现为成片里 HOLD 长条被判成 miss、打击特效消失。
+    pub fixed_time: Option<f64>,
+
     get_time_fn: Box<dyn Fn() -> f64>,
 }
 
@@ -31,6 +38,7 @@ impl TimeManager {
             speed: 1.0,
             wait: f64::NEG_INFINITY,
             force: 1e-2,
+            fixed_time: None,
 
             get_time_fn,
         }
@@ -57,6 +65,7 @@ impl TimeManager {
             speed,
             wait: f64::NEG_INFINITY,
             force: 1e-2,
+            fixed_time: None,
 
             get_time_fn: Box::new(get_time_fn),
         }
@@ -82,6 +91,9 @@ impl TimeManager {
 
     #[must_use]
     pub fn now(&self) -> f64 {
+        if let Some(t) = self.fixed_time {
+            return t;
+        }
         (self.pause_time.unwrap_or_else(&self.get_time_fn) - self.start_time) * self.speed
     }
 

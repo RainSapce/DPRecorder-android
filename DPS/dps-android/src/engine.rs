@@ -705,7 +705,13 @@ pub async fn run() -> Result<()> {
                         let t = ex.frame_time();
                         // `res.time = tm.now() - offset`：拨到 `t + offset` 才能让画面正好
                         // 停在第 t 秒的谱面上（不加就是「整条谱面被顶后一个 offset」）。
-                        m.seek_time(t + export_offset);
+                        // 照桌面端 DPR 的 `TimeManager::manual`：把帧时间直接注入时钟，
+                        // 不用 `seek_to`（那会按墙钟重设 start_time，批量渲染时墙钟几乎不动，
+                        // 帧内 now() 漂移 → 判定时刻抖动 → HOLD 长条被判 miss、打击特效消失）。
+                        {
+                            let (_, tm) = m.scenes_and_time();
+                            tm.fixed_time = Some(t + export_offset);
+                        }
                         let res = (|| -> Result<()> {
                             m.update()?;
                             // 设导出目标：`chart_onto()` 会优先返回它，画面渲到离屏 FBO。
@@ -770,6 +776,12 @@ pub async fn run() -> Result<()> {
                     }
                     export = None;
                     export_offset = 0.;
+                    // 清掉导出用的固定时钟，恢复墙钟（否则之后游玩时间永远停在导出末帧）。
+                    if let Some(m) = &mut main {
+                        let (_, tm) = m.scenes_and_time();
+                        tm.fixed_time = None;
+                        tm.reset();
+                    }
                     dps::ext::set_recording(false);
                     dps::ext::set_audio_silent(false);
                     let reason = export_error.unwrap_or_default();
