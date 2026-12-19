@@ -134,8 +134,6 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         com.daogemm.dpr.RenderService.onCancel = { exportQueue.cancelActive() }
         onDispose { com.daogemm.dpr.RenderService.onCancel = null }
     }
-    var exportEntry by remember { mutableStateOf<ChartEntry?>(null) }
-    var showExportDialog by remember { mutableStateOf(false) }
     /**
      * 已经投给引擎、等它把「加载页」压进场景栈的那张谱面。
      *
@@ -382,9 +380,12 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         },
                         onRender = {
                             renderEntry?.let { entry ->
+                                // 照桌面端：点「渲染」直接入队，没有参数确认弹窗；
+                                // 导出进行中也不拦 —— 新任务排在后面，等当前渲完自动接着渲。
                                 RenderConfigData.save(context)
-                                exportEntry = entry
-                                showExportDialog = true
+                                val spec = RenderConfigData.exportSpec(1920, 1080, 60)
+                                exportQueue.enqueue(listOf(entry), spec, clearFirst = false)
+                                toast("已加入渲染队列（${exportQueue.pendingCount} 份待渲染）")
                             } ?: pickOne(forRender = true)
                         },
                         onTweakOffset = { route = Route.Settings },
@@ -480,25 +481,6 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
     // 引擎失败时把信息挂到会话上，由游玩页显示；这里只保证异常不会静默丢掉。
     LaunchedEffect(session.failed) {
         session.failed?.let { android.util.Log.e("DPRecorder", "engine: $it") }
-    }
-
-    // 导出参数对话框：点「开始导出」后立刻关掉弹窗，渲染转入右下角浮动任务条，
-    // 不阻塞界面（与桌面端 TaskStrip 一致）。进度 / 结果在任务条和「任务」页里看。
-    if (showExportDialog && exportEntry != null) {
-        ExportDialog(
-            entry = exportEntry!!,
-            queue = exportQueue,
-            onStart = { spec ->
-                RenderConfigData.save(context)
-                exportQueue.enqueue(listOf(exportEntry!!), spec, clearFirst = true)
-                showExportDialog = false
-                exportEntry = null
-            },
-            onDismiss = {
-                showExportDialog = false
-                exportEntry = null
-            },
-        )
     }
 
 }

@@ -419,7 +419,7 @@ private fun RenderActionBar(
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
         if (busy) {
             Text(
-                "正在渲染，完成后才能游玩 / 预览 / 开始新任务",
+                "正在渲染：可继续点「渲染」排队，游玩 / 预览请等渲染完成",
                 color = Phi.TextDimmed,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 3.dp),
@@ -437,7 +437,8 @@ private fun RenderActionBar(
             }
             DprButton("预览", onPreview, accent = true, enabled = !busy)
             Spacer(Modifier.width(8.dp))
-            DprButton("渲染", onRender, accent = true, enabled = !busy)
+            // 渲染按钮在导出中也保持可点：新任务排进队列，不打断当前渲染。
+            DprButton("渲染", onRender, accent = true, enabled = true)
         }
     }
 }

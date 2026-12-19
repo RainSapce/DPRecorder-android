@@ -30,57 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
-import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.engine.ExportQueue
-import com.daogemm.dpr.engine.ExportSpec
 import com.daogemm.dpr.engine.ExportStatus
-
-/**
- * 单曲导出参数对话框：定位为纯 1080P60 自动渲染，分辨率 / 帧率不给选项。
- *
- * 与桌面端一致：点「开始导出」后立即关掉弹窗，渲染转入右下角的浮动任务条
- * ([RenderTaskStrip])，不阻塞界面；进度 / 结果都在任务条和「任务」页里看。
- */
-@Composable
-fun ExportDialog(
-    entry: ChartEntry,
-    queue: ExportQueue,
-    onStart: (ExportSpec) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val exportWidth = 1920
-    val exportHeight = 1080
-    val exportFps = 60
-
-    fun spec(): ExportSpec = RenderConfigData.exportSpec(exportWidth, exportHeight, exportFps)
-
-    PhiDialog(
-        title = "导出视频",
-        onDismissRequest = onDismiss,
-        actions = {
-            PhiDialogButton("取消", onDismiss)
-            PhiDialogButton("开始导出", { onStart(spec()) }, primary = true)
-        },
-    ) {
-        Text(
-            entry.name,
-            color = Phi.Text,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(3.dp))
-        PhiDialogLine("${chartLevelText(entry)} · 1080P · 60fps")
-        Spacer(Modifier.height(16.dp))
-        PhiDialogLine("固定输出：1920 × 1080 · 60 fps")
-        Spacer(Modifier.height(4.dp))
-        if (queue.running) {
-            Spacer(Modifier.height(8.dp))
-            PhiDialogLine("已有导出任务在进行，本次会排在后面执行。")
-        }
-    }
-}
 
 /**
  * 浮动渲染任务条 —— 桌面端 `TaskStrip.vue` 的复刻。
