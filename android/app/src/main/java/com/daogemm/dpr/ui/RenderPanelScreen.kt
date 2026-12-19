@@ -422,7 +422,7 @@ private fun RenderActionBar(
                 "正在渲染，完成后才能游玩 / 预览 / 开始新任务",
                 color = Phi.TextDimmed,
                 fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 24.dp, top = 3.dp),
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 3.dp),
             )
         }
         Row(
