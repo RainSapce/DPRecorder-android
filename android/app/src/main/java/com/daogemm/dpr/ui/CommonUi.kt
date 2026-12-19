@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -51,8 +52,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -877,24 +876,71 @@ fun DprDropdown(
             )
             Text("▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .background(Phi.BgLayer2)
-                .border(0.5.dp, Phi.Border3, RectangleShape),
-        ) {
+        DprPopupMenu(expanded = expanded, onDismiss = { expanded = false }, minWidth = 180.dp) {
             options.forEach { item ->
-                DropdownMenuItem(
-                    text = { Text(item, color = Phi.Text, fontSize = 14.sp) },
-                    modifier = Modifier.heightIn(min = 42.dp),
-                    onClick = {
-                        onPick(item)
-                        expanded = false
-                    },
-                )
+                DprPopupItem(text = item, onClick = {
+                    onPick(item)
+                    expanded = false
+                })
             }
         }
+    }
+}
+
+/**
+ * 自绘下拉面板 —— 桌面端 Vuetify `v-select` 的菜单（直角、0.5px 描边、深底、无 MD3 涟漪/阴影）。
+ * 不用 Material3 `DropdownMenu`：那个自带圆角、elevation 与涟漪，和 DPR 的「直角细线」观感冲突。
+ */
+@Composable
+fun DprPopupMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    minWidth: Dp = 180.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    androidx.compose.ui.window.Popup(
+        onDismissRequest = onDismiss,
+        alignment = Alignment.TopStart,
+    ) {
+        Column(
+            Modifier
+                .widthIn(min = minWidth)
+                .background(Phi.BgLayer2, RectangleShape)
+                .border(0.5.dp, Phi.Border3, RectangleShape)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+            content = content,
+        )
+    }
+}
+
+/** 下拉项：42 dp 行高、直角、hover 用 DPR 的交互叠层，无 MD3 涟漪。 */
+@Composable
+fun DprPopupItem(text: String, onClick: () -> Unit, fontSize: androidx.compose.ui.unit.TextUnit = 14.sp) {
+    DprPopupItemCustom(onClick = onClick) {
+        Text(text, color = Phi.Text, fontSize = fontSize, maxLines = 2)
+    }
+}
+
+/** 自定义内容的下拉项（资源包那种两行显示）。 */
+@Composable
+fun DprPopupItemCustom(onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    var hover by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .background(if (hover) Phi.Hover else Color.Transparent, RectangleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(content = content)
     }
 }
 

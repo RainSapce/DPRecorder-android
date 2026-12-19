@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -720,16 +718,9 @@ private fun OptionField(current: String, options: List<String>, disabled: Boolea
             Text(current, Modifier.weight(1f), color = if (disabled) Phi.TextDimmed else Phi.Text, fontSize = 12.sp, maxLines = 1)
             Text("▾", color = Phi.TextDimmed, fontSize = 10.sp)
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Phi.BgLayer2).border(1.dp, Phi.Border2, RectangleShape),
-        ) {
+        DprPopupMenu(expanded = expanded, onDismiss = { expanded = false }, minWidth = 120.dp) {
             options.forEach { item ->
-                DropdownMenuItem(
-                    text = { Text(item, color = Phi.Text, fontSize = 11.sp) },
-                    onClick = { onChange(item); expanded = false },
-                )
+                DprPopupItem(item, fontSize = 11.sp, onClick = { onChange(item); expanded = false })
             }
         }
     }

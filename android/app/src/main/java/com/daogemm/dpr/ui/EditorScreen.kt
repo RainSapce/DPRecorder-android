@@ -26,8 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -406,15 +404,12 @@ private fun MediaRow(
             ) { Text("×", color = Phi.TextTertiary, fontSize = 13.sp) }
         }
 
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DprPopupMenu(expanded = open, onDismiss = { open = false }, minWidth = 140.dp) {
             targets.forEach { (label, next) ->
-                DropdownMenuItem(
-                    text = { Text(label, color = Phi.Text, fontSize = 11.sp) },
-                    onClick = {
-                        open = false
-                        onPick(label, next)
-                    },
-                )
+                DprPopupItem(label, fontSize = 11.sp, onClick = {
+                    open = false
+                    onPick(label, next)
+                })
             }
         }
     }

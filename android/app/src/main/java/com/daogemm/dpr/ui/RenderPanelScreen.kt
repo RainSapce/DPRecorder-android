@@ -24,8 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -969,29 +967,17 @@ private fun ResPackField(current: String, onPick: (String) -> Unit) {
             )
             Text("▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Phi.BgLayer2).border(0.5.dp, Phi.Border3, RectangleShape),
-        ) {
-            DropdownMenuItem(
-                text = { Text("[默认]  内置皮肤", color = Phi.Text, fontSize = 14.sp) },
-                onClick = { onPick("[默认]"); expanded = false },
-            )
+        DprPopupMenu(expanded = expanded, onDismiss = { expanded = false }, minWidth = 240.dp) {
+            DprPopupItem("[默认]  内置皮肤", onClick = { onPick("[默认]"); expanded = false })
             packs.forEach { pack ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 14.sp)
-                            Text(pack.name, color = Phi.TextCaption, fontSize = 11.sp)
-                        }
-                    },
-                    onClick = { onPick(pack.path); expanded = false },
-                )
+                DprPopupItemCustom(onClick = { onPick(pack.path); expanded = false }) {
+                    Text("${pack.display}  ${pack.fileCount} 项", color = Phi.Text, fontSize = 14.sp)
+                    Text(pack.name, color = Phi.TextCaption, fontSize = 11.sp)
+                }
             }
             if (packs.isEmpty()) {
-                DropdownMenuItem(
-                    text = { Text("appendant/ 里还没有皮肤包，去「设置 → 资源包」导入", color = Phi.TextCaption, fontSize = 12.sp) },
+                DprPopupItem(
+                    "appendant/ 里还没有皮肤包，去「设置 → 资源包」导入",
                     onClick = { expanded = false },
                 )
             }
