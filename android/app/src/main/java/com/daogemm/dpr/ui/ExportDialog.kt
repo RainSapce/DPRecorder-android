@@ -3,23 +3,34 @@ package com.daogemm.dpr.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.engine.ExportQueue
 import com.daogemm.dpr.engine.ExportSpec
@@ -86,6 +97,18 @@ fun RenderTaskStrip(
     onOpenTasks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    // 位置（相对右下角的 dp 偏移）持久化，仿桌面端 floatingStrip.ts。
+    // 默认 bottom=72dp：渲染页底部有一排「游玩 / 预览 / 渲染」按钮（约 56dp 高），
+    // 贴着 0dp 会正好压住它们 —— 用户报告「渲染时点不到按钮」就是这个原因。
+    val prefs = remember {
+        context.getSharedPreferences("dpr_floating_strip", android.content.Context.MODE_PRIVATE)
+    }
+    var bottomOffset by remember { mutableStateOf(prefs.getFloat("bottom", 72f)) }
+    var rightOffset by remember { mutableStateOf(prefs.getFloat("right", 16f)) }
+    var lastDragEnd by remember { mutableStateOf(0L) }
+
     val task = queue.dialogTask ?: return
     if (task.status in setOf(ExportStatus.DONE, ExportStatus.FAILED, ExportStatus.CANCELED)) return
 
@@ -95,10 +118,36 @@ fun RenderTaskStrip(
     Box(
         modifier
             .fillMaxWidth(widthFraction.coerceIn(0.2f, 1f))
-            .padding(16.dp)
+            .offset {
+                IntOffset(
+                    -rightOffset.dp.roundToPx(),
+                    -bottomOffset.dp.roundToPx(),
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragEnd = {
+                        lastDragEnd = System.currentTimeMillis()
+                        prefs.edit()
+                            .putFloat("bottom", bottomOffset)
+                            .putFloat("right", rightOffset)
+                            .apply()
+                    },
+                ) { change, amount ->
+                    change.consume()
+                    val dx = with(density) { amount.x.toDp().value }
+                    val dy = with(density) { amount.y.toDp().value }
+                    // 往上拖是负 dy ⇒ bottom 增大；往左拖是负 dx ⇒ right 增大。
+                    bottomOffset = (bottomOffset - dy).coerceIn(8f, 600f)
+                    rightOffset = (rightOffset - dx).coerceIn(8f, 600f)
+                }
+            }
             .background(Phi.BgSurface.copy(alpha = 0.88f), RectangleShape)
             .border(0.5.dp, Phi.Border3, RectangleShape)
-            .clickable { onOpenTasks() },
+            .clickable {
+                // 拖动结束时 Compose 仍可能补发一次 click；300ms 内的都当成拖动的尾巴吞掉。
+                if (System.currentTimeMillis() - lastDragEnd > 300L) onOpenTasks()
+            },
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(

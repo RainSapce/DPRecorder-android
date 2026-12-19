@@ -512,6 +512,16 @@ pub async fn run() -> Result<()> {
         for cmd in take_commands() {
             match cmd {
                 Cmd::Load { path, mode, config, range, native_ui } => {
+                    // 导出期间拒绝装载交互谱面：导出与游玩共用同一个 Main / GL 上下文，
+                    // 此时 load_native 会 `set_scene` 把正在导出的 GameScene 顶掉，
+                    // 曲绘解码 + 音频准备又和批量渲染抢 CPU/内存 —— 实测能把 launcher3 卡爆。
+                    // 离线导出自己的 load（native_ui=false）也只在 export==None 时发生，
+                    // 所以这里统一挡住「导出中再来一份谱面」。
+                    if export.is_some() {
+                        crate::log_error("load rejected: export in progress");
+                        report(r#"{"type":"error","message":"正在渲染，请等渲染完成后再打开谱面"}"#.to_owned());
+                        continue;
+                    }
                     if let Err(err) = load(&mut main, path, mode, config, range, native_ui).await {
                         crate::log_error(&format!("load FAILED: {err:?}"));
                         report(format!(r#"{{"type":"error","message":{}}}"#, json_str(&format!("{err:?}"))));

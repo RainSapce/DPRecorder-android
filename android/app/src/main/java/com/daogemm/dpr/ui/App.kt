@@ -188,6 +188,12 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
     }
 
     fun pickOne(forRender: Boolean) {
+        // 导出和游玩共用同一个引擎实例；导出中打开谱面（文件选择器 → 装载 → 曲绘解码）
+        // 会和批量渲染抢 CPU/内存，实测能把 launcher3 卡爆。直接拦在这里，等渲染完再选。
+        if (exportQueue.running) {
+            toast("正在渲染，请等渲染完成后再打开谱面")
+            return
+        }
         pickFor = if (forRender) PickFor.Render else PickFor.Play
         chartPicker.launch(arrayOf("*/*"))
     }
@@ -383,6 +389,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         },
                         onTweakOffset = { route = Route.Settings },
                         showPlayButton = GameSettings.load(context).enablePlayButton,
+                        busy = exportQueue.running,
                     )
                     Route.Batch -> BatchScreen(
                         selected = batchSelection,

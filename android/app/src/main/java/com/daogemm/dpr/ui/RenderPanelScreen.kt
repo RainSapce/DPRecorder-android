@@ -91,6 +91,8 @@ fun RenderPanelScreen(
     onRender: () -> Unit,
     onTweakOffset: () -> Unit,
     showPlayButton: Boolean = true,
+    /** 导出进行中：游玩 / 预览 / 渲染按钮禁用（引擎单实例，导出中开谱面会冲突卡死）。 */
+    busy: Boolean = false,
     onPart: (Part) -> Unit = {},
 ) {
     val scroll = rememberScrollState()
@@ -216,6 +218,7 @@ fun RenderPanelScreen(
                 onPreview = onPreview,
                 onRender = onRender,
                 showPlayButton = showPlayButton,
+                busy = busy,
             )
         },
     ) { _ ->
@@ -410,22 +413,31 @@ private fun RenderActionBar(
     onPreview: () -> Unit,
     onRender: () -> Unit,
     showPlayButton: Boolean,
+    busy: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().background(Phi.BgBase)) {
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
+        if (busy) {
+            Text(
+                "正在渲染，完成后才能游玩 / 预览 / 开始新任务",
+                color = Phi.TextDimmed,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 24.dp, top = 3.dp),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DprTextButton("调整延时", onTweakOffset)
+            DprTextButton("调整延时", onTweakOffset, enabled = !busy)
             Spacer(Modifier.weight(1f))
             if (showPlayButton) {
-                DprButton("游玩", onPlay, accent = true)
+                DprButton("游玩", onPlay, accent = true, enabled = !busy)
                 Spacer(Modifier.width(8.dp))
             }
-            DprButton("预览", onPreview, accent = true)
+            DprButton("预览", onPreview, accent = true, enabled = !busy)
             Spacer(Modifier.width(8.dp))
-            DprButton("渲染", onRender, accent = true)
+            DprButton("渲染", onRender, accent = true, enabled = !busy)
         }
     }
 }
