@@ -936,6 +936,7 @@ fun DprTextField(
     enabled: Boolean = true,
     fontSize: TextUnit = 16.sp,
     readOnly: Boolean = false,
+    placeholder: String = "",
 ) {
     var focused by remember { mutableStateOf(false) }
     BasicTextField(
@@ -958,7 +959,18 @@ fun DprTextField(
                     .border(1.dp, borderColor, RectangleShape)
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart,
-            ) { inner() }
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        placeholder,
+                        color = Phi.TextCaption,
+                        fontSize = fontSize,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                inner()
+            }
         },
     )
 }

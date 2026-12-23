@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -106,6 +109,8 @@ fun RenderPanelScreen(
     val clipboard = LocalClipboardManager.current
     val toast: (String) -> Unit = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
     var configRevision by remember { mutableStateOf(0) }
+    // 谱面信息横幅（PhiSection hero）可折叠：折叠后只留横幅，隐藏下面的表单。
+    var heroOpen by remember { mutableStateOf(true) }
     var presetName by remember { mutableStateOf(RenderPresets.DEFAULT) }
     var presetNames by remember { mutableStateOf(RenderPresets.names(context)) }
     var showSavePreset by remember { mutableStateOf(false) }
@@ -144,10 +149,21 @@ fun RenderPanelScreen(
         RenderConfigData.set("info.composer", e.composer)
         RenderConfigData.set("info.charter", e.charter)
         RenderConfigData.set("info.illustrator", e.illustrator)
-        // difficulty 是「自定义难度文本」，留空由加载页用 info.difficulty 自己拼成
-        // 「大号 Lv.17 + 小号 AT」；填成完整 "AT Lv.17" 会让小号再画一个 AT（两个 AT）。
-        RenderConfigData.set("difficulty", "")
-        e.level.toDoubleOrNull()?.let { RenderConfigData.set("lvl", it) }
+        RenderConfigData.set("info.chart", e.chartFile)
+        RenderConfigData.set("info.music", e.musicFile)
+        RenderConfigData.set("info.illustration", e.illustrationFile)
+        RenderConfigData.set("diff", e.diff)
+        RenderConfigData.set("info.intro", e.intro)
+        RenderConfigData.set("info.tip", e.tip)
+        // 难度文本：界面显示谱面自带的整串（AT Lv.16）；下发引擎时若未被用户改过，
+        // toEngineJson 会按 info.difficulty 原值把它压回空串，避免加载页画出两个 AT。
+        RenderConfigData.set("info.difficulty", e.difficulty)
+        RenderConfigData.set("difficulty", e.difficulty)
+        val lvl = if (e.lvl > 0f) e.lvl.toDouble() else e.level.toDoubleOrNull()
+        lvl?.let {
+            // 整数定数存 Int，输入框里显示 16 而不是 16.0（与桌面端一致）
+            RenderConfigData.set("lvl", if (it == it.toInt().toDouble()) it.toInt() else it)
+        }
         // FieldControl 用 remember(field.key) 只在首次组合读一次值；这里刚把谱面元数据
         // set 进去，必须 bump revision 让表单的 key(revision) 重建，否则字段保持空白。
         configRevision++
@@ -231,11 +247,40 @@ fun RenderPanelScreen(
                     .fillMaxWidth()
                     .onGloballyPositioned { record("sec-chart-info", it.positionInRoot().y) },
             ) {
-                ChartHero(entry = chartEntry, onPick = onPickChart)
+                Box(Modifier.fillMaxWidth()) {
+                    ChartHero(entry = chartEntry, onPick = onPickChart)
+                    // 右上角折叠箭头（桌面端 PhiSection hero 头的 chevron）：只折叠下面的表单。
+                    if (chartEntry != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 10.dp, end = 12.dp)
+                                .size(28.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { heroOpen = !heroOpen },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (heroOpen) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = if (heroOpen) "收起" else "展开",
+                                tint = Phi.TextSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
                 if (chartEntry != null) {
-                    // revision 变化时重建表单，让 FieldControl 的 remember 重新读回
-                    // LaunchedEffect 刚写入的谱面元数据（否则曲名/曲师等一直是空的）。
-                    key(configRevision) { ChartInfoForm() }
+                    AnimatedVisibility(
+                        visible = heroOpen,
+                        enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
+                        exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+                    ) {
+                        // revision 变化时重建表单，让 FieldControl 的 remember 重新读回
+                        // LaunchedEffect 刚写入的谱面元数据（否则曲名/曲师等一直是空的）。
+                        key(configRevision) { ChartInfoForm() }
+                    }
                 }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
             }
@@ -581,7 +626,12 @@ internal fun ChartHero(entry: ChartEntry?, onPick: () -> Unit, fixedHeight: Dp? 
                             if (entry.illustrationPath != null) {
                                 ChartJacket(entry.illustrationPath)
                             } else {
-                                Text("▤", color = Phi.TextCaption, fontSize = 30.sp)
+                                Icon(
+                                    Icons.Outlined.Image,
+                                    contentDescription = null,
+                                    tint = Phi.TextCaption,
+                                    modifier = Modifier.size(30.dp),
+                                )
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -650,17 +700,19 @@ private fun ChartInfoForm() {
         label = byKey[key]?.label ?: key,
         control = { byKey[key]?.let { FieldControl(it) } },
     )
-    DprConfigGrid(
-        cells = listOf("info.name", "info.composer", "info.charter", "info.illustrator").map { cell(it) },
-        preferColumns = 2,
-    )
+    // 与桌面端 `RenderView.vue` 的 chart-info 插槽一致：12 个条目同一个两栏网格
+    // （曲名│曲师 / 谱师│画师 / 谱面文件│音乐文件 / 曲绘文件│难度标识 / 定数│难度文本 / 偏移│总分），
+    // 简介与 Tip 各自独占一行、放在第二个网格（全 full 条目的网格不画栏间竖线）。
     DprConfigGrid(
         cells = listOf(
-            "info.chart", "info.music", "info.illustration",
-            "diff", "lvl", "difficulty", "offsetMs", "scoreTotal",
+            "info.name", "info.composer",
+            "info.charter", "info.illustrator",
+            "info.chart", "info.music",
+            "info.illustration", "diff",
+            "lvl", "difficulty",
+            "offsetMs", "scoreTotal",
         ).map { cell(it) },
-        preferColumns = 3,
-        topPadding = 0.dp,
+        preferColumns = 2,
     )
     DprConfigGrid(
         cells = listOf("info.intro", "info.tip").map { cell(it).copy(full = true, labelWidth = 160.dp) },
@@ -942,6 +994,7 @@ private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) 
             },
             numeric = field.type == FieldType.Number || field.type == FieldType.Time,
             enabled = enabled,
+            placeholder = if (field.key == "info.tip") "留空则随机选择" else "",
             modifier = Modifier.fillMaxWidth(),
         )
     }

@@ -40,6 +40,16 @@ data class ChartEntry(
     val previewStart: Double = 0.0,
     /** 试听结束（秒）；null / 0 表示播到谱面结尾。 */
     val previewEnd: Double? = null,
+    /** 谱面包里的谱面 / 音乐 / 曲绘文件名（谱面信息表单里那三格显示用）。 */
+    val chartFile: String = "",
+    val musicFile: String = "",
+    val illustrationFile: String = "",
+    /** 难度档位（`AT`）、定数（16）与整串难度文本（`AT Lv.16`）。 */
+    val diff: String = "",
+    val lvl: Float = 0f,
+    /** 谱面自带的简介与 Tip（Tip 为空时表单显示占位提示）。 */
+    val intro: String = "",
+    val tip: String = "",
 ) {
     /** 列表里按「等级 + 难度名」排，和桌面端选歌页一致。 */
     val sortKey: String get() = level.padStart(4, '0')
@@ -183,6 +193,13 @@ class ChartRepository(private val context: Context) {
             // probeChart 的 JSON 是 camelCase（ChartInfo 上标了 rename_all）
             previewStart = o.optDouble("previewStart", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
             previewEnd = o.optDouble("previewEnd", Double.NaN).takeIf { it.isFinite() && it > 0 },
+            chartFile = o.optString("chart").orEmpty(),
+            musicFile = music.orEmpty(),
+            illustrationFile = illustration.orEmpty(),
+            diff = o.optString("diff").orEmpty(),
+            lvl = o.optDouble("lvl", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            intro = o.optString("intro").orEmpty(),
+            tip = o.optString("tip").let { if (it == "null") "" else it }.orEmpty(),
         )
     }
 

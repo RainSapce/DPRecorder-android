@@ -429,6 +429,9 @@ object RenderConfigData {
     private val hiddenFields = listOf(
         FieldDef.text("chartDebugLineFields", "判定线调试项", "id,parent,height,ulp,z,aui,anchor,kind"),
         FieldDef.text("chartDebugNoteFields", "按键调试项", "line,time,height,base,speed,above,fake,angle"),
+        // 谱面自带的难度文本原值：界面「难度文本」格与它一致时不下发 config.difficulty，
+        // 否则加载页会在「定数」大号字里再画一遍整串，底下小号档位又画一个（两个 AT）。
+        FieldDef.text("info.difficulty", "谱面难度文本原值"),
     )
 
     /** 递归展开：子项也要进 allFields，否则默认值/类型转换/落盘都会漏掉。 */
@@ -639,6 +642,11 @@ object RenderConfigData {
         // Rizline 谱面统一使用 Phi 样式（上游 2026-12 起固定开启，界面不再提供开关）。
         out.put("rizlinePhiStyle", true)
 
+        // 难度文本：与谱面自带一致时不下发 config.difficulty（交给引擎按 info.difficulty 自己拼）。
+        val diffText = values["difficulty"]?.toString().orEmpty()
+        val origDiffText = values["info.difficulty"]?.toString().orEmpty()
+        if (origDiffText.isNotEmpty() && diffText == origDiffText) out.put("difficulty", "")
+
         // 换算类字段
         val res = values["resolution"] as? String
         if (!res.isNullOrBlank()) {
@@ -809,6 +817,7 @@ object RenderConfigData {
         "challengeColor", "dynamicBitrateControl", "offsetMs", "scoreTotal",
         "fileNameFormat", "aspectWidth", "aspectHeight", "endingLength",
         "previewStart", "previewEnd", "playStartTime", "playEndTime",
+        "info.difficulty",
         // 下面四个其实是引擎 Config 的真字段，之前误列成 UI-only 导致开关无效。
         "customDifficulty",
     )
