@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -256,12 +258,17 @@ private fun DraftCard(
     onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 桌面端 `.draft-card`：border-color / background 0.2s 过渡，hover 提亮到 layer-2。
+    val bg = phiColor(if (pressed) Phi.BgLayer2 else Phi.BgSurface, label = "draftBg")
+    val borderColor = phiColor(if (pressed) Phi.Border4 else Phi.Border2, label = "draftBorder")
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Phi.BgSurface, RectangleShape)
-            .border(1.dp, Phi.Border2, RectangleShape)
-            .clickable(onClick = onOpen),
+            .background(bg, RectangleShape)
+            .border(1.dp, borderColor, RectangleShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onOpen),
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1.8f).background(Phi.BgRaised),

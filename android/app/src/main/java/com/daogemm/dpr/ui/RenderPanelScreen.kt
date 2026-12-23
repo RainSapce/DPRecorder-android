@@ -2,6 +2,10 @@ package com.daogemm.dpr.ui
 
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -726,7 +730,12 @@ private fun RenderSection(
             Spacer(Modifier.weight(1f))
             Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 12.sp)
         }
-        if (open) {
+        // 桌面端 PhiSection 的 `v-expand-transition`：分区体高度展开/收起 0.2s。
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
+            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+        ) {
             // 导引竖线：位于 section 左缘 9 dp，贯穿整个 body。用 drawBehind 按实际高度画，
             // 不用 IntrinsicSize —— 里面的 DprConfigGrid 用了 BoxWithConstraints（SubcomposeLayout），
             // 固有测量会抛 "SubcomposeLayout does not support intrinsic measurements"。

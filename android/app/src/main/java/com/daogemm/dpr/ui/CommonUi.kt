@@ -2,6 +2,18 @@ package com.daogemm.dpr.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,6 +24,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -56,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -73,6 +87,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -122,6 +138,15 @@ enum class Part(val label: String, val nav: List<String>, val home: String) {
 
 /** 正与编辑器并排（只占 1/4 屏）时为 true：脚手架此时不画顶栏 / 侧栏，整块让给内容。 */
 val LocalDprEmbedded = compositionLocalOf { false }
+
+/** 桌面端动效令牌：`--phi-duration: 0.2s`、`--phi-ease: cubic-bezier(0.4, 0, 0.2, 1)`。 */
+val PhiEase = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+const val PhiDurMs = 200
+
+/** 颜色过渡（桌面端 `transition: background-color/color/border-color 0.2s cubic-bezier(0.4,0,0.2,1)`）。 */
+@Composable
+fun phiColor(target: Color, label: String = "phiColor"): Color =
+    animateColorAsState(targetValue = target, animationSpec = tween(PhiDurMs, easing = PhiEase), label = label).value
 
 /** 侧栏里的一个叶子锚点（对应桌面端 `renderGroups[].children[]`）。 */
 data class DprNavLeaf(val label: String, val id: String, val icon: ImageVector? = null)
@@ -217,6 +242,14 @@ fun DprScaffold(
         var navWidth by remember {
             mutableStateOf(prefs.getFloat("navWidth", 280f).coerceIn(200f, 520f).dp)
         }
+        // 侧栏折叠/展开时宽度过渡 0.2s（桌面端 `.phi-nav { transition: width ... }`）；
+        // 拖动把手期间必须跟手，用 snap 关掉过渡（对应桌面端 `.phi-nav--resizing { transition: none }`）。
+        var resizing by remember { mutableStateOf(false) }
+        val sidebarWidth by animateDpAsState(
+            targetValue = if (collapsed) 56.dp else navWidth,
+            animationSpec = if (resizing) snap() else tween(PhiDurMs, easing = PhiEase),
+            label = "navWidth",
+        )
         Column(Modifier.fillMaxSize()) {
             DprTopBar(part = part, onPart = onPart ?: { target -> onTab(target.home) })
             Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -231,7 +264,7 @@ fun DprScaffold(
                     collapsed = collapsed,
                     onToggleCollapsed = { collapsedOverride = !collapsed },
                     modifier = Modifier
-                        .width(if (collapsed) 56.dp else navWidth)
+                        .width(sidebarWidth)
                         .fillMaxHeight(),
                 )
                 if (!collapsed) {
@@ -243,9 +276,12 @@ fun DprScaffold(
                             .fillMaxHeight()
                             .pointerInput(Unit) {
                                 detectDragGestures(
+                                    onDragStart = { resizing = true },
                                     onDragEnd = {
+                                        resizing = false
                                         prefs.edit().putFloat("navWidth", latestWidth.value.value).apply()
                                     },
+                                    onDragCancel = { resizing = false },
                                 ) { change, dragAmount ->
                                     change.consume()
                                     val next = (latestWidth.value + (dragAmount.x / density).dp)
@@ -328,20 +364,39 @@ private fun PartSwitcher(current: Part, onPart: (Part) -> Unit) {
         Part.entries.forEachIndexed { i, p ->
             if (i > 0) Spacer(Modifier.width(1.dp).height(24.dp).background(Phi.Border2))
             val active = p == current
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            // 桌面端 `.phi-parts__item`：background-color / color 0.2s 过渡，hover 用 nav-item-hover。
+            val bg = phiColor(
+                when {
+                    active -> Phi.NavActive
+                    pressed -> Phi.NavHover
+                    else -> Phi.BgBase
+                },
+                label = "partBg",
+            )
+            val fg = phiColor(
+                when {
+                    active -> Phi.Accent
+                    pressed -> Phi.Text
+                    else -> Phi.TextTertiary
+                },
+                label = "partFg",
+            )
             Box(
                 Modifier
                     .width(74.dp)
                     .height(24.dp)
-                    .background(if (active) Phi.NavActive else Phi.BgBase, RectangleShape)
+                    .background(bg, RectangleShape)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = interaction,
                         indication = null,
                     ) { onPart(p) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     p.label,
-                    color = if (active) Phi.Accent else Phi.TextTertiary,
+                    color = fg,
                     fontSize = 12.sp,
                     letterSpacing = 0.72.sp,
                 )
@@ -381,11 +436,16 @@ private fun DprSidebar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.Start,
         ) {
+            val collapseInteraction = remember { MutableInteractionSource() }
+            val collapsePressed by collapseInteraction.collectIsPressedAsState()
+            val collapseBg = phiColor(if (collapsePressed) Phi.Hover else Color.Transparent, label = "collapseBg")
+            val collapseTint = phiColor(if (collapsePressed) Phi.Text else Phi.TextSecondary, label = "collapseTint")
             Box(
                 Modifier
                     .size(28.dp)
+                    .background(collapseBg, RectangleShape)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = collapseInteraction,
                         indication = null,
                         onClick = onToggleCollapsed,
                     ),
@@ -394,7 +454,7 @@ private fun DprSidebar(
                 Icon(
                     if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowLeft,
                     contentDescription = if (collapsed) "展开侧栏" else "折叠侧栏",
-                    tint = Phi.TextSecondary,
+                    tint = collapseTint,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -493,14 +553,26 @@ private fun SidebarMainItem(
     collapsed: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 桌面端 `.phi-nav__item { transition: background-color 0.2s }`，hover → nav-item-hover。
+    val bg = phiColor(
+        when {
+            active -> Phi.NavActive
+            pressed -> Phi.NavHover
+            else -> Color.Transparent
+        },
+        label = "navItemBg",
+    )
+    val tint = phiColor(if (active) Phi.Accent else Phi.TextSecondary, label = "navItemTint")
     if (collapsed) {
         Box(
             Modifier
                 .size(36.dp)
                 .padding(horizontal = 2.dp)
-                .background(if (active) Phi.NavActive else Color.Transparent, RectangleShape)
+                .background(bg, RectangleShape)
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = interaction,
                     indication = null,
                     onClick = onClick,
                 ),
@@ -509,7 +581,7 @@ private fun SidebarMainItem(
             Icon(
                 icon,
                 contentDescription = label,
-                tint = if (active) Phi.Accent else Phi.TextSecondary,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -519,9 +591,9 @@ private fun SidebarMainItem(
                 .fillMaxWidth()
                 .height(36.dp)
                 .padding(horizontal = 2.dp)
-                .background(if (active) Phi.NavActive else Color.Transparent, RectangleShape)
+                .background(bg, RectangleShape)
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = interaction,
                     indication = null,
                     onClick = onClick,
                 )
@@ -531,7 +603,7 @@ private fun SidebarMainItem(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (active) Phi.Accent else Phi.TextSecondary,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -556,14 +628,25 @@ private fun SidebarSubItem(
     caretOpen: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = phiColor(
+        when {
+            active -> Phi.NavActive
+            pressed -> Phi.NavHover
+            else -> Color.Transparent
+        },
+        label = "subItemBg",
+    )
+    val tint = phiColor(if (active) Phi.Accent else Phi.TextSecondary, label = "subItemTint")
     Row(
         Modifier
             .fillMaxWidth()
             .height(32.dp)
             .padding(horizontal = 2.dp)
-            .background(if (active) Phi.NavActive else Color.Transparent, RectangleShape)
+            .background(bg, RectangleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
@@ -574,7 +657,7 @@ private fun SidebarSubItem(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (active) Phi.Accent else Phi.TextSecondary,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -602,14 +685,26 @@ private fun SidebarLeafItem(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = phiColor(
+        when {
+            active -> Phi.NavActive
+            pressed -> Phi.NavHover
+            else -> Color.Transparent
+        },
+        label = "leafItemBg",
+    )
+    val tint = phiColor(if (active) Phi.Accent else Phi.TextTertiary, label = "leafItemTint")
+    val fg = phiColor(if (active) Phi.Text else Phi.TextSecondary, label = "leafItemFg")
     Row(
         Modifier
             .fillMaxWidth()
             .height(30.dp)
             .padding(horizontal = 2.dp)
-            .background(if (active) Phi.NavActive else Color.Transparent, RectangleShape)
+            .background(bg, RectangleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
@@ -620,14 +715,14 @@ private fun SidebarLeafItem(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (active) Phi.Accent else Phi.TextTertiary,
+                tint = tint,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(8.dp))
         }
         Text(
             label,
-            color = if (active) Phi.Text else Phi.TextSecondary,
+            color = fg,
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -674,7 +769,12 @@ fun DprGroup(
             Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 13.sp)
             Spacer(Modifier.width(12.dp))
         }
-        if (open) {
+        // 桌面端 `v-expand-transition`：组体高度展开/收起 0.2s。
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
+            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -741,18 +841,33 @@ fun DprButton(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val fg = when {
-        !enabled -> Phi.TextDimmed
-        accent -> Phi.OnPrimary
-        else -> Phi.Text
-    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 桌面端 `.v-btn { transition: background-color 0.2s }`；强调色按钮按下用 hover 档 AccentStrong。
+    val bg = phiColor(
+        when {
+            !enabled -> Color.Transparent
+            accent -> if (pressed) Phi.AccentStrong else Phi.Accent
+            pressed -> Phi.Hover
+            else -> Color.Transparent
+        },
+        label = "btnBg",
+    )
+    val fg = phiColor(
+        when {
+            !enabled -> Phi.TextDimmed
+            accent -> Phi.OnPrimary
+            else -> Phi.Text
+        },
+        label = "btnFg",
+    )
     Box(
         modifier
             .height(40.dp)
-            .background(if (accent && enabled) Phi.Accent else Color.Transparent, RectangleShape)
+            .background(bg, RectangleShape)
             .clickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
@@ -779,12 +894,17 @@ fun DprTextButton(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = phiColor(if (pressed && enabled) Phi.Hover else Color.Transparent, label = "textBtnBg")
+    val fg = phiColor(if (enabled) color else Phi.TextDimmed, label = "textBtnFg")
     Box(
         modifier
             .height(40.dp)
+            .background(bg, RectangleShape)
             .clickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
@@ -793,7 +913,7 @@ fun DprTextButton(
     ) {
         Text(
             label,
-            color = if (enabled) color else Phi.TextDimmed,
+            color = fg,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.28.sp,
@@ -828,12 +948,13 @@ fun DprTextField(
         cursorBrush = SolidColor(Phi.Accent),
         modifier = modifier.onFocusChanged { focused = it.isFocused },
         decorationBox = { inner ->
+            val borderColor = phiColor(if (focused) Phi.Accent else Phi.Border3, label = "tfBorder")
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(42.dp)
                     .background(if (enabled) Phi.Input else Phi.BgLayer1, RectangleShape)
-                    .border(1.dp, if (focused) Phi.Accent else Phi.Border3, RectangleShape)
+                    .border(1.dp, borderColor, RectangleShape)
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart,
             ) { inner() }
@@ -851,13 +972,14 @@ fun DprDropdown(
     enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val borderColor = phiColor(if (expanded) Phi.Accent else Phi.Border3, label = "ddBorder")
     Box(modifier) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(42.dp)
                 .background(if (enabled) Phi.Input else Phi.BgLayer1, RectangleShape)
-                .border(1.dp, if (expanded) Phi.Accent else Phi.Border3, RectangleShape)
+                .border(1.dp, borderColor, RectangleShape)
                 .clickable(
                     enabled = enabled,
                     interactionSource = remember { MutableInteractionSource() },
@@ -898,24 +1020,33 @@ fun DprPopupMenu(
     minWidth: Dp = 180.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!expanded) return
+    // 桌面端 `fade-transition`：淡入淡出 0.2s。用 MutableTransitionState 保留退出动画。
+    val state = remember { MutableTransitionState(false) }
+    SideEffect { state.targetState = expanded }
+    if (!state.currentState && !state.targetState) return
     androidx.compose.ui.window.Popup(
         onDismissRequest = onDismiss,
         alignment = Alignment.TopStart,
     ) {
-        Column(
-            Modifier
-                .widthIn(min = minWidth)
-                .background(Phi.BgLayer2, RectangleShape)
-                .border(0.5.dp, Phi.Border3, RectangleShape)
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 4.dp),
-            content = content,
-        )
+        AnimatedVisibility(
+            visibleState = state,
+            enter = fadeIn(tween(PhiDurMs, easing = PhiEase)),
+            exit = fadeOut(tween(PhiDurMs, easing = PhiEase)),
+        ) {
+            Column(
+                Modifier
+                    .widthIn(min = minWidth)
+                    .background(Phi.BgLayer2, RectangleShape)
+                    .border(0.5.dp, Phi.Border3, RectangleShape)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                content = content,
+            )
+        }
     }
 }
 
-/** 下拉项：42 dp 行高、直角、hover 用 DPR 的交互叠层，无 MD3 涟漪。 */
+/** 下拉项：42 dp 行高、直角、按下用 DPR 的交互叠层，无 MD3 涟漪。 */
 @Composable
 fun DprPopupItem(text: String, onClick: () -> Unit, fontSize: androidx.compose.ui.unit.TextUnit = 14.sp) {
     DprPopupItemCustom(onClick = onClick) {
@@ -926,14 +1057,16 @@ fun DprPopupItem(text: String, onClick: () -> Unit, fontSize: androidx.compose.u
 /** 自定义内容的下拉项（资源包那种两行显示）。 */
 @Composable
 fun DprPopupItemCustom(onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    var hover by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = phiColor(if (pressed) Phi.Hover else Color.Transparent, label = "popupItemBg")
     Box(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 42.dp)
-            .background(if (hover) Phi.Hover else Color.Transparent, RectangleShape)
+            .background(bg, RectangleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
@@ -949,6 +1082,7 @@ fun DprPopupItemCustom(onClick: () -> Unit, content: @Composable ColumnScope.() 
  *
  * 96×42（对齐文本框外高）、直角、透明底 + 1 px 外框、左右各半、中间一条分界线、无滑块；
  * 灰底只给选中那格，被选中那半边保留语义色（✓ 绿 / × 红），另一半是 caption 灰。
+ * 记号用直线绘制（原版 mdi-check / mdi-close），不用字体里的弯勾弯叉。
  */
 @Composable
 fun TogglePair(
@@ -956,7 +1090,7 @@ fun TogglePair(
     onChange: (Boolean) -> Unit,
     width: Dp = 96.dp,
     height: Dp = 42.dp,
-    markSize: TextUnit = 17.sp,
+    markSize: Dp = 18.dp,
 ) {
     Row(
         Modifier
@@ -964,38 +1098,79 @@ fun TogglePair(
             .height(height)
             .border(1.dp, Phi.Border3, RectangleShape),
     ) {
-        SwitchCell("✓", on, Phi.SwitchOn, markSize, Modifier.weight(1f)) { onChange(true) }
+        SwitchCell(true, on, Phi.SwitchOn, markSize, Modifier.weight(1f)) { onChange(true) }
         Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
-        SwitchCell("×", !on, Phi.SwitchOff, markSize, Modifier.weight(1f)) { onChange(false) }
+        SwitchCell(false, !on, Phi.SwitchOff, markSize, Modifier.weight(1f)) { onChange(false) }
     }
 }
 
 @Composable
 private fun SwitchCell(
-    mark: String,
+    check: Boolean,
     selected: Boolean,
     markColor: Color,
-    markSize: TextUnit,
+    markSize: Dp,
     modifier: Modifier,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // `.cfg-switch__opt { transition: background-color 0.2s, color 0.2s }`；
+    // hover 时未选中那格有底色反馈，触屏用按下态近似。
+    val bg = phiColor(
+        when {
+            selected -> Phi.Active
+            pressed -> Phi.Hover
+            else -> Color.Transparent
+        },
+        label = "switchCellBg",
+    )
+    val fg = phiColor(if (selected) markColor else Phi.TextCaption, label = "switchCellFg")
     Box(
         modifier
             .fillMaxHeight()
-            .background(if (selected) Phi.Active else Color.Transparent)
+            .background(bg)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            mark,
-            color = if (selected) markColor else Phi.TextCaption,
-            fontSize = markSize,
-            fontWeight = FontWeight.Normal,
-        )
+        Canvas(Modifier.size(markSize)) {
+            val w = size.width
+            val h = size.height
+            val stroke = w * 0.115f
+            if (check) {
+                // 原版 mdi-check：直线折线
+                val path = Path().apply {
+                    moveTo(w * 0.18f, h * 0.54f)
+                    lineTo(w * 0.40f, h * 0.76f)
+                    lineTo(w * 0.83f, h * 0.26f)
+                }
+                drawPath(
+                    path,
+                    color = fg,
+                    style = Stroke(width = stroke, cap = StrokeCap.Square, join = StrokeJoin.Miter),
+                )
+            } else {
+                // 原版 mdi-close：两条直线交叉
+                drawLine(
+                    fg,
+                    Offset(w * 0.26f, h * 0.26f),
+                    Offset(w * 0.74f, h * 0.74f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Square,
+                )
+                drawLine(
+                    fg,
+                    Offset(w * 0.74f, h * 0.26f),
+                    Offset(w * 0.26f, h * 0.74f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Square,
+                )
+            }
+        }
     }
 }
 

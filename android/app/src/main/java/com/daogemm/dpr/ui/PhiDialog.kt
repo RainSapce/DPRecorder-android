@@ -1,6 +1,12 @@
 package com.daogemm.dpr.ui
 
 import android.graphics.drawable.ColorDrawable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,17 +24,22 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -86,9 +98,14 @@ fun PhiDialog(
             window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
         }
 
+        // 桌面端 v-dialog 过渡：淡入 + 轻微放大 0.2s。
+        val enter = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { enter.animateTo(1f, tween(PhiDurMs, easing = PhiEase)) }
+
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = enter.value }
                 .background(Phi.ScrimDim)
                 .then(
                     if (dismissible) {
@@ -109,6 +126,11 @@ fun PhiDialog(
                     .fillMaxWidth()
                     // 吃掉落在卡片上的点击，否则会穿到外层遮罩把弹窗关掉。
                     .pointerInput(Unit) { detectTapGestures { } }
+                    .graphicsLayer {
+                        val s = 0.92f + 0.08f * enter.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .background(Phi.DialogFill)
                     .border(1.dp, Phi.Border2, RectangleShape)
                     .padding(bottom = 6.dp),
@@ -201,11 +223,14 @@ fun PhiSegmented(
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
             }
             val on = label == selected
+            // 桌面端 `.cfg-radio__opt`：background-color / color 0.2s 过渡。
+            val bg = phiColor(if (on) Phi.Active else Color.Transparent, label = "segBg")
+            val fg = phiColor(if (on) Phi.Text else Phi.TextTertiary, label = "segFg")
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(if (on) Phi.Active else Color.Transparent)
+                    .background(bg)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -214,7 +239,7 @@ fun PhiSegmented(
             ) {
                 Text(
                     label,
-                    color = if (on) Phi.Text else Phi.TextTertiary,
+                    color = fg,
                     fontSize = 13.sp,
                     maxLines = 1,
                 )
@@ -232,15 +257,43 @@ fun PhiDialogLabel(text: String, modifier: Modifier = Modifier) {
 /**
  * 进度条：桌面端用的是 Vuetify 的 `v-progress-linear` —— 直角、细条、
  * 底槽 `--phi-border-l2`、已填充段用强调色。
+ * `indeterminate` 时复刻其不定态动画：一段 35% 宽的强调色条从左滑到右。
  */
 @Composable
-fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(4.dp).background(Phi.Border2)) {
-        Box(
-            Modifier
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .fillMaxHeight()
-                .background(Phi.Accent),
-        )
+fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier, indeterminate: Boolean = false) {
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .background(Phi.Border2)
+            .clipToBounds(),
+    ) {
+        if (indeterminate) {
+            val transition = rememberInfiniteTransition(label = "progress")
+            val f by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1100, easing = PhiEase),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "progressSlide",
+            )
+            val w = maxWidth
+            Box(
+                Modifier
+                    .width(w * 0.35f)
+                    .fillMaxHeight()
+                    .offset(x = w * (f * 1.35f - 0.35f))
+                    .background(Phi.Accent),
+            )
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(Phi.Accent),
+            )
+        }
     }
 }

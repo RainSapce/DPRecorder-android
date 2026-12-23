@@ -174,7 +174,7 @@ private fun TaskCard(
         )
         if (task.status == ExportStatus.RUNNING || task.status == ExportStatus.LOADING) {
             Spacer(Modifier.height(8.dp))
-            PhiProgressBar(if (task.muxing) 1f else pct)
+            PhiProgressBar(if (task.muxing) 1f else pct, indeterminate = task.total <= 0 || task.muxing)
             Spacer(Modifier.height(5.dp))
             Text(
                 when {
