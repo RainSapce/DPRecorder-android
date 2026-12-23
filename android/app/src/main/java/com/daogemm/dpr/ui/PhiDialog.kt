@@ -260,11 +260,11 @@ fun PhiDialogLabel(text: String, modifier: Modifier = Modifier) {
  * `indeterminate` 时复刻其不定态动画：一段 35% 宽的强调色条从左滑到右。
  */
 @Composable
-fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier, indeterminate: Boolean = false) {
+fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier, indeterminate: Boolean = false, height: androidx.compose.ui.unit.Dp = 4.dp) {
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(4.dp)
+            .height(height)
             .background(Phi.Border2)
             .clipToBounds(),
     ) {

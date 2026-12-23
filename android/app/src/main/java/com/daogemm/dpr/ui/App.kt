@@ -411,6 +411,10 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         queue = exportQueue,
                         onTab = { tab -> route = routeForTab(tab) },
                         onBatch = { route = Route.Batch },
+                        onOpenInRender = { task ->
+                            renderEntry = task.chart
+                            route = Route.Render
+                        },
                     )
                     Route.Home -> HomeScreen(
                         onPlay = { pickOne(forRender = false) },

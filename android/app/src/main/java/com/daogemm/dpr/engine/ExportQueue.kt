@@ -200,8 +200,8 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         save()
     }
 
+    /** 重试一条失败 / 取消的任务：重新排进队列（队列正忙时排在后面，渲完当前任务自动接上）。 */
     fun retry(id: String) {
-        if (running) return
         val i = tasks.indexOfFirst { it.id == id }
         if (i >= 0 && tasks[i].status in setOf(ExportStatus.FAILED, ExportStatus.CANCELED)) {
             tasks[i] = tasks[i].copy(status = ExportStatus.QUEUED, error = "", frame = 0, total = 0, outputUri = "", finishedAt = 0)
@@ -210,10 +210,24 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         }
     }
 
-    fun remove(id: String) {
+    fun remove(id: String, deleteOutput: Boolean = false) {
         if (id == activeId || id == pendingId) return
+        val task = tasks.firstOrNull { it.id == id }
+        if (deleteOutput && task != null) deleteOutput(task)
         tasks.removeAll { it.id == id }
         save()
+    }
+
+    /** 删除某条任务已经落到相册里的成品（「移除任务并删除文件」/「删除残缺输出」用）。 */
+    fun deleteOutput(id: String) {
+        tasks.firstOrNull { it.id == id }?.let { deleteOutput(it) }
+    }
+
+    private fun deleteOutput(task: ExportTask) {
+        if (task.outputUri.isNotBlank()) {
+            runCatching { context.contentResolver.delete(Uri.parse(task.outputUri), null, null) }
+        }
+        cleanupTemp(task)
     }
 
     fun clearFinished() {

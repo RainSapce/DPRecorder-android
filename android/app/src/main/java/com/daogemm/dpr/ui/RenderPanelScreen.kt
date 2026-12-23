@@ -448,7 +448,7 @@ private fun RenderActionBar(
  *  - 右侧曲绘 300 dp 宽、2048:1080（窄屏 @900 降到 208 dp），0.5 px 描边；下方 0.7 rem 路径。
  */
 @Composable
-private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
+internal fun ChartHero(entry: ChartEntry?, onPick: () -> Unit, fixedHeight: Dp? = null) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 900.dp
         val coverW = if (narrow) 208.dp else 300.dp
@@ -459,7 +459,7 @@ private fun ChartHero(entry: ChartEntry?, onPick: () -> Unit) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = heroMin)
+                .then(if (fixedHeight != null) Modifier.height(fixedHeight) else Modifier.heightIn(min = heroMin))
                 .background(Phi.BgLayer2)
                 .clipToBounds(),
         ) {
