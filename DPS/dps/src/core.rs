@@ -116,8 +116,7 @@ mod video;
 mod video_android;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub use video_android::cache_class as cache_video_class;
-pub mod water;
-pub mod lava;
+pub mod riztime;
 #[cfg(feature = "video")]
 pub use video::{Video, VideoAttach, VideoSource};
 

@@ -65,6 +65,8 @@ sealed interface Route {
     data object BerryImport : Route
     /** Project SEKAI 转谱（1.4.0）。 */
     data object PjskImport : Route
+    /** Riztime 合并：把 Rizline 的挑战时段与主题色写进 Phigros 谱面（上游 2026-12）。 */
+    data object RiztimeMerge : Route
 }
 
 /** 游玩期间由引擎推上来的实时状态，HUD 直接读它。 */
@@ -157,7 +159,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         NativeEngine.loadChart(
             entry.path,
             NativeEngine.GameMode.NORMAL,
-            RenderConfigData.playEngineJsonFor(entry.path, autoplay = false),
+            RenderConfigData.playEngineJsonFor(entry.path, autoplay = false, settings = GameSettings.load(context)),
             Float.NaN,
             Float.NaN,
         )
@@ -459,6 +461,9 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                     Route.PjskImport -> PjskImportScreen(
                         onTab = { tab -> route = routeForTab(tab) },
                     )
+                    Route.RiztimeMerge -> RiztimeMergeScreen(
+                        onTab = { tab -> route = routeForTab(tab) },
+                    )
                     is Route.Play -> Unit
                 }
 
@@ -506,5 +511,6 @@ fun routeForTab(tab: String): Route = when (tab) {
     "分数计算器" -> Route.ScoreCalc
     "Berry 导入" -> Route.BerryImport
     "Pjsk 导入" -> Route.PjskImport
+    "Riztime 合并" -> Route.RiztimeMerge
     else -> Route.Render
 }

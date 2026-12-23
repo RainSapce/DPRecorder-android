@@ -1,6 +1,10 @@
 package com.daogemm.dpr.ui
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.daogemm.dpr.settings.GameSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -127,10 +131,6 @@ object RenderConfigData {
             FieldDef.opt("challengeColor", "课题模式颜色", challengeColors, "彩"),
             FieldDef.num("challengeRank", "课题模式等级", 52),
             FieldDef.text("playerName", "玩家名", "DaogeMM"),
-        )),
-        SectionDef("sec-more-render", "更多", listOf(
-            FieldDef.sw("roman", "罗马模式"),
-            FieldDef.sw("chinese", "中文模式"),
         )),
     )
 
@@ -357,23 +357,12 @@ object RenderConfigData {
         SectionDef("sec-more-chart", "更多", listOf(
             FieldDef.sw("alphaTint", "透明度染色"),
             FieldDef.sw("preserveFramebuffer", "拖影效果"),
+            FieldDef.sw("ghostEffect", "鬼影效果"),
+            FieldDef.sw("transparentBg", "透明背景"),
             FieldDef.sw("hitFxRandomFlip", "打击特效随机反转").with(
                 FieldDef.num("hitFxRandomFlipChance", "反转概率", 0.5),
             ),
             FieldDef.sw("hitFxFollowRotation", "打击特效跟随按键旋转"),
-            FieldDef.sw("waterScreen", "谱面进水").with(
-                FieldDef.num("waterOpacity", "水的透明度", 0.5),
-                FieldDef.num("waterFlowSpeed", "水的流速", 0.15),
-                FieldDef.num("waterCellScale", "贴图格子大小", 16),
-                FieldDef.num("waterHp", "按键血量", 1),
-                FieldDef.num("waterDrownDelay", "入水延迟", 1),
-                FieldDef.num("waterDamage", "每次扣血", 1),
-                FieldDef.num("waterDamageInterval", "扣血间隔", 1),
-                FieldDef.num("waterDeathTime", "死亡时长", 0.5),
-                FieldDef.num("waterDeathParticles", "死亡粒子数", 8),
-                FieldDef.num("waterSfxVolume", "水的音效音量", 0.5),
-                FieldDef.num("waterSfxMax", "水的音效并发上限", 500),
-            ),
             FieldDef.sw("renderJudgeRange", "判定范围").with(
                 FieldDef.sw("judgeRangeNoiseOcclusion", "判定范围被噪域遮蔽", true),
                 FieldDef.num("judgeRangeTime", "判定范围显现时间", 1.0),
@@ -404,6 +393,9 @@ object RenderConfigData {
             FieldDef.opt("speed", "速度", listOf("0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0"), "1"),
             FieldDef.num("fade", "上隐/下隐", 0),
             FieldDef.num("mirrorAngle", "镜像角度", 0),
+            FieldDef.sw("roman", "罗马模式"),
+            FieldDef.sw("chinese", "中文模式"),
+            FieldDef.sw("noteOutline", "按键描边"),
             FieldDef.sw("renderUiMilthm", "Milthm UI").with(
                 FieldDef.num("milthmHitFxScale", "Milthm 打击特效大小", 0.7),
                 FieldDef.num("milthmHitFxRange", "Milthm 粒子散射范围", 0.5),
@@ -420,23 +412,6 @@ object RenderConfigData {
             FieldDef.sw("stutterSpeed", "卡顿变速").with(
                 FieldDef.num("stutterSpeedInterval", "卡顿周期", 0.2),
                 FieldDef.num("stutterSpeedFreeze", "卡顿冻结比例", 0.8),
-            ),
-            FieldDef.sw("touchSim", "落点模拟").with(
-                FieldDef.num("touchSimWidth", "落点宽度", 0.12),
-            ),
-            FieldDef.sw("lavaFall", "谱面进岩浆").with(
-                FieldDef.num("lavaOpacity", "岩浆透明度", 0.85),
-                FieldDef.num("lavaFlowSpeed", "岩浆流速", 0.12),
-                FieldDef.num("lavaBlobSize", "岩浆块宽度", 0.12),
-                FieldDef.num("lavaLength", "岩浆长度", 0.35),
-                FieldDef.num("lavaHp", "岩浆按键血量", 1),
-                FieldDef.num("lavaBurnDelay", "岩浆灼烧延迟", 1),
-                FieldDef.num("lavaDamage", "岩浆每次扣血", 1),
-                FieldDef.num("lavaDamageInterval", "岩浆扣血间隔", 1),
-                FieldDef.num("lavaDeathTime", "岩浆死亡时长", 0.5),
-                FieldDef.num("lavaDeathParticles", "岩浆死亡粒子数", 8),
-                FieldDef.num("lavaSfxVolume", "岩浆音效音量", 0.5),
-                FieldDef.num("lavaSfxMax", "岩浆音效并发上限", 500),
             ),
         )),
     )
@@ -469,6 +444,53 @@ object RenderConfigData {
 
     /** 键 → 值。包含 UI 槽位键（如 encoder、aspectWidth），不会原样发给引擎。 */
     val values: LinkedHashMap<String, Any> = LinkedHashMap()
+
+    /** 配置联动改了别的字段时自增，让各字段控件重新读取 [values]（对应桌面端 Vue 的响应式）。 */
+    var revision by mutableStateOf(0)
+        private set
+
+    /** 互斥的三项整帧保留方式：打开一个就关掉另外两个（桌面端 useRenderConfig.ts 同款）。 */
+    private val frameKeepKeys = listOf("ghostEffect", "preserveFramebuffer", "transparentBg")
+
+    /** 字段是否应显示：需要附带资源包的项在缺包时隐藏（桌面端 MoreChartSection 的 v-if）。 */
+    fun isFieldVisible(packs: Map<String, Boolean>, key: String): Boolean = when (key) {
+        "noteOutline" -> packs["appendant.outline"] == true
+        "blockAreaLava" -> packs["appendant.lava"] == true
+        "renderUiMilthm" -> packs["appendant.milthm"] == true
+        else -> true
+    }
+
+    /** 字段是否可编辑：拖影 / 鬼影 / 透明背景压住背景，罗马模式压住中文模式。 */
+    fun isFieldEnabled(key: String): Boolean {
+        val trail = values["preserveFramebuffer"] == true
+        val ghost = values["ghostEffect"] == true
+        val transparent = values["transparentBg"] == true
+        return when (key) {
+            "renderBg", "backgroundDim", "bgBlurriness" -> !(trail || ghost || transparent)
+            "antiAliasing" -> !(trail || ghost)
+            "chinese" -> values["roman"] != true
+            else -> true
+        }
+    }
+
+    /** 写入一个值并处理联动；有别的字段被联动改动时刷新界面。 */
+    fun setWithCoupling(key: String, value: Any) {
+        values[key] = value
+        var touched = false
+        if (key in frameKeepKeys && value == true) {
+            frameKeepKeys.filter { it != key }.forEach { other ->
+                if (values[other] == true) {
+                    values[other] = false
+                    touched = true
+                }
+            }
+        }
+        if (key == "roman" && value == true && values["chinese"] == true) {
+            values["chinese"] = false
+            touched = true
+        }
+        if (touched) revision++
+    }
 
     private val colorKeys: Set<String> = allFields.filter { it.type is FieldType.Color }.map { it.key }.toSet()
     /** 这三个在引擎里是 `#RRGGBB` 字符串，不是 rgb 数组，不能套 hexToRgb。 */
@@ -596,6 +618,26 @@ object RenderConfigData {
             out.put(key, coerced)
         }
         values.forEach { (k, v) -> put(k, v) }
+
+        // 耦合（桌面端 config/couplings.ts 的 applyCouplings）：
+        // 鬼影 / 拖影 / 透明背景互斥，且都会压掉背景；拖影 / 鬼影还要压掉抗锯齿（安卓本就单采样）。
+        val trail = values["preserveFramebuffer"] == true
+        val ghost = values["ghostEffect"] == true
+        val transparent = values["transparentBg"] == true
+        if (ghost) {
+            out.put("preserveFramebuffer", false)
+            out.put("transparentBg", false)
+        } else if (trail) {
+            out.put("transparentBg", false)
+        }
+        if (trail || ghost || transparent) out.put("renderBg", false)
+        if (trail || ghost) {
+            out.put("sampleCount", 1)
+            out.put("fxaa", false)
+        }
+        if (values["roman"] == true) out.put("chinese", false)
+        // Rizline 谱面统一使用 Phi 样式（上游 2026-12 起固定开启，界面不再提供开关）。
+        out.put("rizlinePhiStyle", true)
 
         // 换算类字段
         val res = values["resolution"] as? String
@@ -729,13 +771,19 @@ object RenderConfigData {
      * 必须在 `ChartConfig.merge` **之后**写：谱面自带的 `config.toml` 可能带着
      * `interactive = false`（DPE 生成的谱面就是），先写会被它盖掉。
      */
-    fun playEngineJsonFor(chartPath: String, autoplay: Boolean = true): String {
+    fun playEngineJsonFor(chartPath: String, autoplay: Boolean = true, settings: GameSettings? = null): String {
         val out = JSONObject(engineJsonFor(chartPath))
         out.put("interactive", true)
         // 游玩要玩家自己打：必须关掉 AUTOPLAY，否则 Judge::update 直接走 auto_play_update
         // 早退，玩家的点击根本不进判定 —— 表现就是「能进谱面但点不动」。
         // 预览（自动演示）保持 autoplay=true。mods 是位掩码，NORMAL=0 / AUTOPLAY=1。
-        out.put("mods", if (autoplay) 1 else 0)
+        var mods = if (autoplay) 1 else 0
+        // 判定机制（DPS 设置页同款）只作用于手动游玩；预览 / 导出照旧宽判。
+        if (!autoplay && settings != null) {
+            mods = mods or settings.judgeMods()
+            out.put("judgeCustomWindows", settings.judgeWindowsJson())
+        }
+        out.put("mods", mods)
         out.put("autoplay", autoplay)
         return out.toString()
     }

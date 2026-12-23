@@ -58,12 +58,12 @@ object AppendantStore {
 
     /** 已知包的中文说明（名字对不上时后退成包名）。 */
     private val TITLES = mapOf(
+        "appendant.outline" to "描边材质",
         "appendant.official" to "官方材质",
         "appendant.old" to "旧版材质",
         "appendant.retri" to "报应 SP",
         "appendant.rr" to "Rr",
         "appendant.lava" to "岩浆噪域",
-        "appendant.water" to "屏幕进水",
         "appendant.spas" to "痉挛 SP",
         "appendant.qzk" to "QZKAGO",
         "appendant.cp" to "Clock Paradox",
@@ -73,7 +73,6 @@ object AppendantStore {
     /** 演出包的必需文件；引擎里按固定包名读，缺文件时对应效果静默不画。 */
     private val EFFECT_FILES = mapOf(
         "appendant.lava" to listOf("netherrock.png", "lava.gif"),
-        "appendant.water" to listOf("water.png", "hit/hit-1.mp3", "hit/hit-2.mp3"),
         "appendant.spas" to listOf("spasmodic_chan.png", "mopemope.png", "guang.png"),
         "appendant.qzk" to listOf("qzk_0.png", "qzk_1.png", "qzk_2.png", "qzk_3.png", "qzk_4.png", "qzk_5.png", "qzk_6.png"),
         "appendant.cp" to listOf("clock.png"),
@@ -101,6 +100,10 @@ object AppendantStore {
 
     /** 只列能用、而且确实是皮肤包的（渲染页「资源包路径」下拉里要的）。 */
     fun skins(context: Context): List<Pack> = list(context).filter { it.kind == Kind.Skin }
+
+    /** 某个包在不在且完整（`appendant.outline` 等按包显隐 / 可用的配置项用）。 */
+    fun available(context: Context, name: String): Boolean =
+        list(context).any { it.name == name && it.complete }
 
     /** 把某个路径还原成展示名：`[默认]`、或包名（去掉 `.zip`）。 */
     fun displayName(path: String?): String {

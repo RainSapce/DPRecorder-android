@@ -45,8 +45,7 @@ import { getCurrentWindow, ProgressBarStatus } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { toast, openExternal } from './common';
 import { applyPhiTheme } from './design/theme';
-import { sectionGateState } from './config/sectionGate';
-import { rizlineChartActive } from './config/renderNav';
+import { sectionDisabled, sectionGateState } from './config/sectionGate';
 import TaskStrip from './components/TaskStrip.vue';
 import { pickActiveTask, useTasks } from './tasks';
 import { pageReady } from './pageLoad';
@@ -231,15 +230,7 @@ const allRenderGroups: RenderGroup[] = [
   },
 ];
 
-/** Rizline 谱面：「谱面」组换成它自己的那一页（判定线 / 按键 / 演出由谱面包决定，
- *  Phigros 那套开关改了不生效），左栏子项跟着换。 */
-const renderGroups = computed(() =>
-  allRenderGroups.map((group) =>
-    group.id === 'grp-chart' && rizlineChartActive.value
-      ? { ...group, children: [{ id: 'sec-rizline', label: 'title.rizline', icon: 'mdi-music-circle-outline' }] }
-      : group,
-  ),
-);
+const renderGroups = allRenderGroups;
 
 // 页面顺序：hero → 每个组 → 组里的叶子
 const renderOrder = computed<RenderLeaf[]>(() => [
@@ -677,7 +668,11 @@ onUnmounted(() => {
             <template v-for="group in renderGroups" :key="group.id">
               <button
                 class="phi-nav__item phi-nav__item--sub phi-nav__item--group"
-                :class="{ 'phi-nav__item--active': activeSection === group.id }"
+                :class="{
+                  'phi-nav__item--active': activeSection === group.id,
+                  // 整组失效（渲染页未导入谱面）时和分区总开关没勾一样变灰
+                  'phi-nav__item--gated-off': sectionDisabled(group.id),
+                }"
                 type="button"
                 @click="toggleGroup(group.id)"
               >
@@ -697,7 +692,7 @@ onUnmounted(() => {
                 :class="{
                   'phi-nav__item--active': activeSection === leaf.id,
                   // 二级分区总开关没勾时整项变灰（状态由 PhiSection 登记，见 config/sectionGate.ts）
-                  'phi-nav__item--gated-off': sectionGateState(leaf.id) === 'off',
+                  'phi-nav__item--gated-off': sectionGateState(leaf.id) === 'off' || sectionDisabled(leaf.id),
                 }"
                 type="button"
                 @click="scrollToSection(leaf.id)"
@@ -1222,7 +1217,9 @@ html {
    状态由 PhiSection 登记到 src/config/sectionGate.ts，这里只读；点击照常滚动跳转。
    放在 --active 规则之后，好让「正高亮但没启用」的项也是灰的。 */
 .phi-nav__item--leaf.phi-nav__item--gated-off,
-.phi-nav__item--leaf.phi-nav__item--gated-off .mdi {
+.phi-nav__item--leaf.phi-nav__item--gated-off .mdi,
+.phi-nav__item--group.phi-nav__item--gated-off,
+.phi-nav__item--group.phi-nav__item--gated-off .mdi {
   color: var(--phi-label-tertiary);
 }
 

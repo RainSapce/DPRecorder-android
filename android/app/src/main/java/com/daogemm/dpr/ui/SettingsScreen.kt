@@ -242,6 +242,84 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 )
             }
 
+            // ── 判定机制（上游 2026-12：DPS 设置页同款，只作用于手动游玩）──
+            val presetNames = listOf("宽判", "严判（课题模式）", "自定义")
+            val modeNames = listOf("常规判定", "全屏判定", "扫键允许")
+            val windowLabels = listOf(
+                "TAP 提前 BAD", "TAP 提前 GOOD", "TAP 提前 PERFECT", "TAP 延后 PERFECT", "TAP 延后 GOOD", "TAP 延后 BAD",
+                "HOLD 提前 BAD", "HOLD 提前 GOOD", "HOLD 提前 PERFECT", "HOLD 延后 PERFECT", "HOLD 延后 GOOD", "HOLD 延后 BAD",
+                "FLICK 提前 PERFECT", "FLICK 延后 PERFECT",
+                "DRAG 提前 PERFECT", "DRAG 延后 PERFECT",
+            )
+            fun setWindow(index: Int, raw: String) {
+                val cur = s.judgeWindowValues()
+                val v = raw.trim().toFloatOrNull() ?: return
+                cur[index] = v
+                update { it.copy(judgeWindows = cur.joinToString(",") { n -> if (n == n.toInt().toFloat()) n.toInt().toString() else n.toString() }) }
+            }
+            DprPlainGroup(title = "判定机制") {
+                DprConfigGrid(
+                    cells = buildList {
+                        add(
+                            CfgCell(
+                                label = "判定宽度",
+                                labelWidth = labelW,
+                                control = {
+                                    DprDropdown(
+                                        current = presetNames.getOrElse(s.judgePreset) { presetNames[0] },
+                                        options = presetNames,
+                                        onPick = { picked ->
+                                            val idx = presetNames.indexOf(picked).coerceAtLeast(0)
+                                            update { it.copy(judgePreset = idx) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                            )
+                        )
+                        add(
+                            CfgCell(
+                                label = "判定模式",
+                                labelWidth = labelW,
+                                control = {
+                                    DprDropdown(
+                                        current = modeNames.getOrElse(s.judgeMode) { modeNames[0] },
+                                        options = modeNames,
+                                        onPick = { picked ->
+                                            val idx = modeNames.indexOf(picked).coerceAtLeast(0)
+                                            update { it.copy(judgeMode = idx) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                            )
+                        )
+                        if (s.judgePreset == 2) {
+                            val values = s.judgeWindowValues()
+                            windowLabels.forEachIndexed { index, label ->
+                                add(
+                                    CfgCell(
+                                        label = label,
+                                        labelWidth = labelW,
+                                        control = {
+                                            DprTextField(
+                                                value = values[index].let { if (it == it.toInt().toFloat()) it.toInt().toString() else it.toString() },
+                                                onValueChange = { raw -> setWindow(index, raw) },
+                                                numeric = true,
+                                                fontSize = 14.sp,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        },
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    fillControl = true,
+                )
+                DprHint("判定宽度与判定模式只作用于手动游玩（预览与渲染照旧宽判）。自定义边界单位毫秒：提前为负、延后为正；TAP / HOLD 依次是 BAD-、GOOD-、PERFECT-、PERFECT+、GOOD+、BAD+，FLICK / DRAG 只有 PERFECT 两侧。")
+            }
+
             // ── 二、DPR ──
             DprPlainGroup(title = "DPR") {
                 DprConfigGrid(
@@ -325,7 +403,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                     }
                 }
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    DprHint("支持 appendant.official / old / retri / rr（皮肤包）与 lava / water / spas / qzk / cp / message（演出包）。导入后皮肤在「渲染 → 资源包 → 资源包路径」里选，演出包按谱面自动取用；演出贴图是启动时缓存的，换包后重启应用生效。")
+                    DprHint("支持 appendant.outline / official / old / retri / rr / milthm（皮肤包）与 lava / spas / qzk / cp / message（演出包）。导入后皮肤在「渲染 → 资源包 → 资源包路径」里选，演出包按谱面自动取用；演出贴图是启动时缓存的，换包后重启应用生效。")
                     DprHint("也可以直接把 zip 拷到 $dataRoot/appendant，文件名必须是 appendant.<名字>.zip。")
                 }
             }
@@ -386,7 +464,7 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 }
                 DprConfigGrid(
                     cells = listOf(
-                        valueCell("项目", "DPRecorder Android 移植 (v1.4.0)"),
+                        valueCell("项目", "DPRecorder Android 移植 (v1.4.0 + 上游 2026-12)"),
                         valueCell("作者", "DaogeMM"),
                         valueCell("上游", "github.com/DaogeMM/DPRecorder"),
                         linkCell("仓库", "查看仓库 ›") { openUrl("https://github.com/DaogeMM/DPRecorder") },

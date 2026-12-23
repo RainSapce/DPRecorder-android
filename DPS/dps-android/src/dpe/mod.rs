@@ -14,4 +14,5 @@ pub(crate) mod jni;
 pub(crate) mod malody;
 pub(crate) mod noise_player;
 pub(crate) mod pjsk;
+pub(crate) mod riztime_merge;
 pub(crate) mod score_calc;

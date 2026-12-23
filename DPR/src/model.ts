@@ -80,8 +80,11 @@ export type TaskStatus =
       output: string;
     };
 
+export type TaskKind = 'render' | 'frames';
+
 export interface Task {
   id: number;
+  kind: TaskKind;
   name: string;
   output: string;
   path: string;
@@ -156,11 +159,6 @@ export interface RenderConfig {
   effectChartInput: boolean;
   allGood: boolean;
   allBad: boolean;
-  /** 「落点模拟」：AUTOPLAY 下长条按下时把落点钉在按键当时的中心，之后判定照着这个固定落点
-   *  模拟真实手感（落点移出判定范围并持续一小会儿就会断连），不再是无条件 Perfect。 */
-  touchSim: boolean;
-  /** 「落点宽度」：落点的半径（谱面坐标，画成半透明蓝色球）。0 = 跟随判定范围。 */
-  touchSimWidth: number;
   fps: number;
   hardwareAccel: boolean;
   /** 高性能模式：勾选后渲染时尽量把工作交给 GPU（高能显卡偏好 + 帧读回翻转省掉 ffmpeg 的 CPU vflip）。
@@ -180,6 +178,8 @@ export interface RenderConfig {
   challengeColor: string;
   challengeRank: number;
   noteScale: number;
+  /** 默认皮肤使用描边版按键，关闭后改用原版 */
+  noteOutline: boolean;
   /** 按键不透明度：乘在按键的 alpha 上，长按条、贴图、文字一起变。1 = 原样，0 = 完全看不见 */
   noteAlpha: number;
   /** TAP 不透明度：只压暗 TAP 的贴图，其余键型、判定范围与判定规则都不受影响。1 = 原样，0 = 完全看不见 */
@@ -597,6 +597,8 @@ export interface RenderConfig {
   forceAspectRatio: boolean;
   /** 折叠式入场：按键的入场动画改成折叠式 */
   foldAnimation: boolean;
+  /** 透明背景：不画背景图与底色，帧序列 / 单帧 PNG 保留透明通道 */
+  transparentBg: boolean;
   /** 画面宽高比（= 宽 ÷ 高，默认 16:9 ≈ 1.7777778） */
   aspectRatio: number;
   /** 音符统一缩放 */
@@ -632,45 +634,6 @@ export interface RenderConfig {
   /** 噪域复用：把几何与动画形状相同的噪域条目认成同一个噪域的多次出现，编号共享 */
   blockAreaReuse: boolean;
   blockAreaLava: boolean;
-  waterScreen: boolean;
-  waterOpacity: number;
-  waterFlowSpeed: number;
-  waterCellScale: number;
-  waterHp: number;
-  waterDrownDelay: number;
-  waterDamage: number;
-  waterDamageInterval: number;
-  waterDeathTime: number;
-  waterDeathParticles: number;
-  waterSfxVolume: number;
-  /** 受伤 / 死亡音效的并发上限（1~8） */
-  waterSfxMax: number;
-  /** 谱面进岩浆：打击按键后从屏幕上缘垂下岩浆块，碰到就点燃按键、持续扣血 */
-  lavaFall: boolean;
-  /** 岩浆的不透明度（0~1） */
-  lavaOpacity: number;
-  /** 岩浆往下蔓延的速度（屏幕高 / 秒） */
-  lavaFlowSpeed: number;
-  /** 一块岩浆的半宽（屏幕宽的一半 = 1） */
-  lavaBlobSize: number;
-  /** 一块岩浆最长能垂多长（屏幕高的几分之几） */
-  lavaLength: number;
-  /** 按键的血量：被点燃后要扣掉这么多血才烧死 */
-  lavaHp: number;
-  /** 灼烧延迟（秒）：碰到岩浆后先烧这么久才开始扣血 */
-  lavaBurnDelay: number;
-  /** 每次扣血扣多少 */
-  lavaDamage: number;
-  /** 扣血间隔（秒） */
-  lavaDamageInterval: number;
-  /** 烧死动画时长（秒） */
-  lavaDeathTime: number;
-  /** 烧死时散落的粒子数 */
-  lavaDeathParticles: number;
-  /** 灼烧 / 受击音效的音量（0~1） */
-  lavaSfxVolume: number;
-  /** 灼烧 / 受击音效的并发上限（1~8） */
-  lavaSfxMax: number;
   /** 强制定位：忽略谱面自带的噪域，整屏铺一块噪域，并在每个按键周围挖掉一个矩形 */
   blockAreaForcePosition: boolean;
   /** 强制定位：按键矩形的高度 = 该值 × 屏幕高度（默认 0.2 = 20% 屏高） */
@@ -765,6 +728,8 @@ export interface RenderConfig {
   /** 判定范围与噪域重合的部分是否让给噪域（官方行为 = 开） */
   judgeRangeNoiseOcclusion: boolean;
   preserveFramebuffer: boolean;
+  /** 「鬼影效果」：每帧不清外层目标，旧帧画面一直累积；不画背景 */
+  ghostEffect: boolean;
   renderExtra: boolean;
   /** 「纯配置谱面」：解析完谱面后把判定线拍平，只留下按键在屏幕上的横向位置（谱面文件不受影响） */
   pureConfigChart: boolean;
@@ -790,7 +755,7 @@ export interface RenderConfig {
   pureConfigChartNoiseDelay: number;
   /** 「定轨谱面」：把所有判定线拍平成一条横向基准线，按键按判定时刻吸附到固定轨道（谱面文件不受影响） */
   fixedLaneChart: boolean;
-  /** 「Rizline · Phi 样式」：Rizline 谱面改用 Phigros 的判定线与按键材质预览，不画 Rizline 的演出线 */
+  /** 「Rizline · Phi 样式」：固定开启；Rizline 谱面统一使用 Phigros 的按键材质与界面 */
   rizlinePhiStyle: boolean;
   /** 「定轨谱面」相邻轨道间隔：屏宽的几成，0.14 = 屏宽 14% */
   fixedLaneGap: number;
@@ -953,7 +918,7 @@ export interface AppConfig {
   /** 是否把预览帧率（每秒一行 AVG / NOW / MIN）打到控制台。默认关闭。 */
   printPreviewStats: boolean;
   showDetailedLog: boolean;
-  /** 是否在渲染页显示「游玩」按钮（默认关闭）。 */
+  /** 是否在渲染页显示「游玩」与「逐帧导出」按钮（默认关闭）。 */
   enablePlayButton: boolean;
   /** 预览 / 试玩 / 调整偏移的窗口是否全屏（默认关闭）。 */
   previewFullscreen: boolean;

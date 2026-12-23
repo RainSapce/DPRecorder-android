@@ -13,7 +13,6 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use dps::{
-    config::Mods,
     dir::Dir,
     ext::unzip_into,
     fs,
@@ -38,7 +37,7 @@ const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// 谱面文件超过 [`fs::MAX_CHART_FILE_SIZE`] 时的报错。
 fn chart_too_large_error(name: &str, size: u64) -> anyhow::Error {
-    anyhow::Error::msg(itl!("chart-too-large", name => name, size => fs::human_size(size)))
+    anyhow::Error::msg(itl!("chart-too-large", "name" => name, "size" => fs::human_size(size)))
 }
 
 /// 信息文件的名字（`info.yml` / `info_EZ.txt` …）。
@@ -134,7 +133,7 @@ fn extract(path: &Path, staging: &Path) -> Result<PathBuf> {
     let total = archive_size(path);
     if total > MAX_IMPORT_BYTES {
         let size = fs::human_size(MAX_IMPORT_BYTES);
-        bail!(itl!("pack-too-large", name => display_name(path), size => size));
+        bail!(itl!("pack-too-large", "name" => display_name(path), "size" => size));
     }
     let dir = staging.join(Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir)?;
@@ -257,8 +256,6 @@ fn make_chart(local_path: String, info: ChartInfo, added: Option<DateTime<Utc>>)
         local_path,
         added,
         record: None,
-        mods: Mods::default(),
-        mods_customized: false,
         speed: None,
         played_unlock: false,
     }
@@ -332,7 +329,7 @@ async fn import_source(source: &Path) -> Result<Vec<LocalChart>> {
     let size = dir_size(source, MAX_IMPORT_BYTES);
     if size > MAX_IMPORT_BYTES {
         let limit = fs::human_size(MAX_IMPORT_BYTES);
-        bail!(itl!("pack-too-large", name => display_name(source), size => limit));
+        bail!(itl!("pack-too-large", "name" => display_name(source), "size" => limit));
     }
     let local = format!("custom/{}", Uuid::new_v4());
     let dest = PathBuf::from(dir::chart_path(&local)?);

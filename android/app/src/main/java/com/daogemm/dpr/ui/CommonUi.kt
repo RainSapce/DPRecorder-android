@@ -79,6 +79,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -126,7 +127,7 @@ enum class Part(val label: String, val nav: List<String>, val home: String) {
     /** 谱面编辑与工具：编辑窗口 / 谱面修改 / 噪域播放器 / Malody 导入。 */
     Editor(
         "Editor",
-        listOf("编辑窗口", "谱面修改", "分数计算器", "噪域播放器", "Malody 导入", "Berry 导入", "Pjsk 导入"),
+        listOf("编辑窗口", "谱面修改", "分数计算器", "噪域播放器", "Malody 导入", "Berry 导入", "Riztime 合并", "Pjsk 导入"),
         "编辑窗口",
     );
 
@@ -167,7 +168,7 @@ private fun navIcon(label: String): ImageVector = when (label) {
     "编辑窗口" -> Icons.Outlined.Edit
     "谱面修改" -> Icons.Outlined.Build
     "分数计算器" -> Icons.Outlined.Star
-    "Berry 导入", "Pjsk 导入" -> Icons.Outlined.Add
+    "Berry 导入", "Riztime 合并", "Pjsk 导入" -> Icons.Outlined.Add
     "噪域播放器" -> Icons.Outlined.PlayArrow
     "Malody 导入" -> Icons.Outlined.Add
     "设置" -> Icons.Outlined.Settings
@@ -1091,16 +1092,18 @@ fun TogglePair(
     width: Dp = 96.dp,
     height: Dp = 42.dp,
     markSize: Dp = 18.dp,
+    enabled: Boolean = true,
 ) {
     Row(
         Modifier
             .width(width)
             .height(height)
+            .alpha(if (enabled) 1f else 0.45f)
             .border(1.dp, Phi.Border3, RectangleShape),
     ) {
-        SwitchCell(true, on, Phi.SwitchOn, markSize, Modifier.weight(1f)) { onChange(true) }
+        SwitchCell(true, on, Phi.SwitchOn, markSize, Modifier.weight(1f), enabled) { if (enabled) onChange(true) }
         Box(Modifier.width(1.dp).fillMaxHeight().background(Phi.Border2))
-        SwitchCell(false, !on, Phi.SwitchOff, markSize, Modifier.weight(1f)) { onChange(false) }
+        SwitchCell(false, !on, Phi.SwitchOff, markSize, Modifier.weight(1f), enabled) { if (enabled) onChange(false) }
     }
 }
 
@@ -1111,6 +1114,7 @@ private fun SwitchCell(
     markColor: Color,
     markSize: Dp,
     modifier: Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }

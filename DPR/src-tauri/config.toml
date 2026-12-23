@@ -104,6 +104,7 @@ flipUi = false           # 颠倒界面 · 界面：分数 / 连击 / 曲名 / �
 mirrorAngle = 0          # 镜像角度：按给定角度（度，自动对 360 取余）镜像谱面；0 表示不镜像，叠加在 flip 之后
 renderBg = true
 preserveFramebuffer = false
+ghostEffect = false         # 鬼影效果：每帧不清外层目标，旧帧残影一直累积；不画背景
 renderBgDim = true
 backgroundDim = 0.1        # 背景暗淡：黑色遮罩的不透明度 0~1（覆盖谱面信息里的同名值，默认 0.1）
 # ---------------------- 谱面侧渲染参数 ----------------------
@@ -111,6 +112,7 @@ backgroundDim = 0.1        # 背景暗淡：黑色遮罩的不透明度 0~1（�
 # GUI 的 buildParams() 会把它们并进 info 且**配置值优先** ⇒ 导入谱面不再覆盖这些设置。
 forceAspectRatio = true    # 强制宽高比：按 aspectRatio 强制画面比例（关闭时只保证不超过该比例）
 foldAnimation = true       # 折叠式入场：按键的入场动画改成折叠式
+transparentBg = false      # 透明背景：不画背景图与底色，帧序列 / 单帧 PNG 保留透明通道
 aspectRatio = 1.7777778    # 画面宽高比 = 宽 ÷ 高（默认 16:9）
 noteUniformScale = false   # 音符统一缩放
 holdPartialCover = false   # 长按部分遮挡
@@ -261,19 +263,6 @@ blockAreaNoiseTint = "#FF0000"
 blockAreaDisplaceBlend = 0.411    # 明暗对比：填充里噪声阴影的浓度（官方 0.411，0 = 纯色填充）
 directBlockHollow = false     # 直接镂空：旧简化模式的遗留开关，原生路径下不再有作用
 blockAreaDistort = true       # 噪域扭曲：关掉后噪域不扭曲（填充位移与边缘破碎归零），只剩纯色/场景快照 + 透明度
-
-waterScreen = false          # 屏幕进水：整屏盖一层 MC 水贴图（最上层，压在判定线/音符/UI 之上）+ 按键血量系统（高一栏「更多」）
-waterOpacity = 0.5           # 水的透明度（0~1）
-waterFlowSpeed = 0.15        # 水的流速（屏幕高/秒，0 = 静止），贴图从上往下流动
-waterCellScale = 16.0         # 贴图格子大小：一格高 = 屏幕高 / 此值（16 = 1/16 屏高）
-waterHp = 1.0                 # 按键血量：按键出现在屏幕里就按扣血间隔掉血
-waterDrownDelay = 1.0        # 入水后多久才溺水（秒）：泡够这么久才开始掉血
-waterDamage = 1.0             # 每次扣血的血量（点）
-waterDamageInterval = 1.0    # 两次扣血之间的间隔（秒）：每这么多秒扣一次 waterDamage
-waterDeathTime = 0.5         # 按键死亡动画时长（秒）：常红 + 倾斜 + 淡出
-waterDeathParticles = 8.0     # 死亡时喷出的白色粒子数量
-waterSfxVolume = 0.5          # 受伤/死亡音效音量（0~1），随机取 assets/Minecraft/hit 里的音效
-waterSfxMax = 500.0           # 受伤/死亡音效并发上限（1~512）：同一时刻最多同时响几个，默认 500 等于不限
 
 aggressiveChart = true
 aggressiveNote = false

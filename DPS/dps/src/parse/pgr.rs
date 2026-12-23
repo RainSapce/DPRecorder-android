@@ -109,6 +109,9 @@ struct PgrChart {
     /// （见 `core::block_area::simple`）。官方谱面不会有这个字段。
     #[serde(default)]
     simple_block_area: Option<serde_json::Value>,
+    /// Phigros 谱面附带的 Riztime 扩展；时间单位为秒。
+    #[serde(default, alias = "Riztime")]
+    riztime: Option<crate::core::riztime::Riztime>,
 }
 
 macro_rules! validate_events {
@@ -355,6 +358,7 @@ fn parse_notes(r: f64, mut pgr: Vec<PgrNote>, _speed: &mut AnimFloatF64, height:
                 _ => ptl!(bail "unknown-note-type", "type" => pgr.kind),
             };
             let hitsound = HitSound::default_from_kind(&kind);
+            let depth = kind.depth();
             
             let note_color = match pgr.color {
                 Some(RGBColor(r, g, b)) => Color::from_rgba(r, g, b, 255),
@@ -381,6 +385,7 @@ fn parse_notes(r: f64, mut pgr: Vec<PgrNote>, _speed: &mut AnimFloatF64, height:
                     pgr.speed
                 },
                 height,
+                depth,
 
                 above,
                 multiple_hint: false,
@@ -392,8 +397,6 @@ fn parse_notes(r: f64, mut pgr: Vec<PgrNote>, _speed: &mut AnimFloatF64, height:
                 protected: false,
                 hidden: false,
                 pure_config_noise: false,
-                water: Default::default(),
-                lava: Default::default(),
                 rotary_arc: None,
                 hold_path: None,
             })
@@ -458,6 +461,7 @@ fn parse_judge_line(mut pgr: PgrJudgeLine, max_time: f64, format_version: u32) -
         rotate_with_parent: false,
         anchor: [0.5, 0.5],
         z_index: 0,
+        depth: 2.,
         show_below: false,
         length: None,
         attach_ui: None,
@@ -548,6 +552,7 @@ pub fn parse_phigros(source: &str, extra: ChartExtra) -> Result<Chart> {
     // 各条成为它的多个出现窗口。用不用这个编号由 config.block_area_reuse 决定，
     // 所以这里不必等配置——归一次组只是几百微秒的一次哈希。
     let block_groups = crate::core::group_block_areas(&mut block_areas);
+    let riztime = pgr.riztime.filter(|rt| !rt.challenges.is_empty());
 
     // 组装并返回引擎标准 Chart 谱面对象
     let mut chart = Chart::new(
@@ -566,6 +571,7 @@ pub fn parse_phigros(source: &str, extra: ChartExtra) -> Result<Chart> {
         chart.block_areas = block_areas;
         chart.block_groups = block_groups;
     }
+    chart.riztime = riztime;
     Ok(chart)
 }
 

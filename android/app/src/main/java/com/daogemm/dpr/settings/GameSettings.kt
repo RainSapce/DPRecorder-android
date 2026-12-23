@@ -19,6 +19,12 @@ data class GameSettings(
     val speed: Float = 1.0f,
     val showJudgeRange: Boolean = false,
     val autoplay: Boolean = false,
+    /** 判定宽度：0 = 宽判，1 = 严判（课题模式），2 = 自定义。 */
+    val judgePreset: Int = 0,
+    /** 判定模式：0 = 常规，1 = 全屏判定，2 = 扫键允许。 */
+    val judgeMode: Int = 0,
+    /** 自定义判定边界：TAP 6 / HOLD 6 / FLICK 2 / DRAG 2 个毫秒值，逗号分隔；空 = 默认值。 */
+    val judgeWindows: String = "",
     val lowResolution: Boolean = false,
     val autoTweakOffset: Boolean = false,
     val doubleClickToPause: Boolean = true,
@@ -35,6 +41,46 @@ data class GameSettings(
     val encoderAvc: String = "",
     val encoderHevc: String = "",
 ) {
+    /** 引擎 `Mods` 位掩码里与判定机制有关的那几位（严判 16 / 自定义 32 / 全屏 8 / 扫键 64）。 */
+    fun judgeMods(): Int {
+        var m = 0
+        if (judgePreset == 1) m = m or 16
+        if (judgePreset == 2) m = m or 32
+        if (judgeMode == 1) m = m or 8
+        if (judgeMode == 2) m = m or 64
+        return m
+    }
+
+    /** 16 个判定边界（毫秒）：当前自定义值；没填过或数量不对时按预设给默认值。 */
+    fun judgeWindowValues(): FloatArray {
+        val parsed = judgeWindows.split(',').mapNotNull { it.trim().toFloatOrNull() }
+        if (parsed.size == 16) return parsed.toFloatArray()
+        return if (judgePreset == 1) {
+            floatArrayOf(
+                -140f, -90f, -40f, 40f, 90f, 140f,
+                -140f, -90f, -40f, 40f, 90f, 140f,
+                -70f, 70f, -100f, 100f,
+            )
+        } else {
+            floatArrayOf(
+                -220f, -180f, -80f, 80f, 180f, 220f,
+                -220f, -180f, -80f, 80f, 180f, 220f,
+                -140f, 140f, -100f, 100f,
+            )
+        }
+    }
+
+    /** 发给引擎的 `judgeCustomWindows`（camelCase 字段：tap / hold / flick / drag）。 */
+    fun judgeWindowsJson(): JSONObject {
+        val w = judgeWindowValues()
+        return JSONObject().apply {
+            put("tap", org.json.JSONArray().apply { for (i in 0..5) put(w[i].toDouble()) })
+            put("hold", org.json.JSONArray().apply { for (i in 6..11) put(w[i].toDouble()) })
+            put("flick", org.json.JSONArray().apply { put(w[12].toDouble()); put(w[13].toDouble()) })
+            put("drag", org.json.JSONArray().apply { put(w[14].toDouble()); put(w[15].toDouble()) })
+        }
+    }
+
     fun toConfigJson(): String = JSONObject().apply {
         put("volumeMusic", musicVolume.toDouble())
         put("volumeSfx", sfxVolume.toDouble())
@@ -70,6 +116,9 @@ data class GameSettings(
                 speed = p.getFloat("speed", 1.0f),
                 showJudgeRange = p.getBoolean("showJudgeRange", false),
                 autoplay = p.getBoolean("autoplay", false),
+                judgePreset = p.getInt("judgePreset", 0),
+                judgeMode = p.getInt("judgeMode", 0),
+                judgeWindows = p.getString("judgeWindows", "") ?: "",
                 lowResolution = p.getBoolean("lowResolution", false),
                 autoTweakOffset = p.getBoolean("autoTweakOffset", false),
                 doubleClickToPause = p.getBoolean("doubleClickToPause", true),
@@ -104,6 +153,9 @@ data class GameSettings(
                 putFloat("speed", s.speed)
                 putBoolean("showJudgeRange", s.showJudgeRange)
                 putBoolean("autoplay", s.autoplay)
+                putInt("judgePreset", s.judgePreset)
+                putInt("judgeMode", s.judgeMode)
+                putString("judgeWindows", s.judgeWindows)
                 putBoolean("lowResolution", s.lowResolution)
                 putBoolean("autoTweakOffset", s.autoTweakOffset)
                 putBoolean("doubleClickToPause", s.doubleClickToPause)

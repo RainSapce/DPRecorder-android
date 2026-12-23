@@ -36,7 +36,7 @@ const props = withDefaults(
     gateUi?: boolean;
     /** 总开关的问号提示（已翻译）；不传则退回 `tip` */
     gateTip?: string;
-    /** 本分区总开关对应的配置键（如 `waterScreen`）：用来查规格表里的单位 / 范围 / 格式；
+    /** 本分区总开关对应的配置键（如 `renderBlockArea`）：用来查规格表里的单位 / 范围 / 格式；
      *  传了它，提示气泡才会多出「默认值」那一格。 */
     field?: string;
     /** 出厂值（一般是 `DEFAULT_RENDER_CONFIG.<键>`）；不传就不显示默认值那一格 */
@@ -48,8 +48,8 @@ const props = withDefaults(
 const open = useStorage<boolean>(`phi.section.${props.id}`, true);
 
 /** 二级分区自己的总开关（部分二级菜单有勾选框）：
- *  - 有配置语义的用 `v-model:gate`（按键 = `renderNote`、噪域 = `renderBlockArea`、
- *    谱面进水 = `waterScreen`）—— 与「渲染项目」等处的同一个值联动，改哪边都一样；
+ *  - 有配置语义的用 `v-model:gate`（按键 = `renderNote`、噪域 = `renderBlockArea`）
+ *    —— 与「渲染项目」等处的同一个值联动，改哪边都一样；
  *  - 纯界面的用 `gate-ui`（见上面 props 注释）。
  *  关掉时整块 body 收起（与三级菜单 PhiSubMenu 同款行为），箭头也一并变灰、点不动。 */
 /** ⚠️ 这里的 `{ default: undefined }` 不能省：
@@ -104,7 +104,11 @@ function toggle() {
 </script>
 
 <template>
-  <section :id="id" class="phi-section" :class="[`phi-section--${variant}`, { 'phi-section--collapsed': !open }]">
+  <section
+    :id="id"
+    class="phi-section"
+    :class="[`phi-section--${variant}`, { 'phi-section--collapsed': !open, 'phi-section--static': !collapsible }]"
+  >
     <!-- 标题行的提示走 `CfgHint` 的气泡（与配置条目一致），不再用原生 `title`。
          里面那个总开关自己也是 `CfgHint`（挂 `gateTip`），`CfgHint` 会忽略来自嵌套实例的事件。 -->
     <CfgHint :text="tip" :default-value="defaultText">
@@ -238,6 +242,11 @@ function toggle() {
 .phi-section--hero {
   border-bottom: 0.5px solid var(--phi-border-l3);
 }
+/* 没有下拉（不可折叠）的卡片不是分隔条的一部分：上下两条细线都不画 */
+.phi-section--static {
+  border-top: none;
+  border-bottom: none;
+}
 .phi-section--hero .phi-section__head {
   position: relative;
   display: block;
@@ -263,5 +272,10 @@ function toggle() {
 }
 .phi-section--hero .phi-section__body {
   padding: var(--phi-space-3) var(--phi-space-2) var(--phi-space-4);
+}
+/* hero 横幅下没有内容时（例如转谱页把整张横幅都放在 head 插槽里）不保留空 body 的内边距，
+   否则拖放虚线框会比横幅本身多出一截。 */
+.phi-section--hero .phi-section__body:empty {
+  display: none;
 }
 </style>

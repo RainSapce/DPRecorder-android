@@ -151,6 +151,21 @@ object NativeEngine {
         outputDir: String,
     ): String
 
+    // ── DPE 工具：Riztime 合并（上游 2026-12 更新） ─────────────────────
+
+    /** 按内容判断是 Rizline 还是 Phigros 谱面：返回 `ImportProbe` JSON 或 `{"error":".."}`。 */
+    external fun riztimeProbe(path: String): String
+
+    /** 合并 Riztime 到 Phigros 谱面，产物写到 `outputDir/<曲名>.Riztime.pez`。 */
+    external fun riztimeMerge(
+        rizlinePath: String,
+        phigrosPath: String,
+        offset: Float,
+        nonRiztimeBg: Boolean,
+        noteOutline: Boolean,
+        outputDir: String,
+    ): String
+
     // ── DPE 工具：噪域播放器 ──────────────────────────────────────────
     //
     // 取色与谱面生成在 Rust 侧（`dpe/noise_player.rs`，桌面端原样搬来）；抽帧也回到

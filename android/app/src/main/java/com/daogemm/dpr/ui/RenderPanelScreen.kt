@@ -156,27 +156,18 @@ fun RenderPanelScreen(
     val renderSections = remember {
         RenderConfigData.renderSections.filter { it.id in setOf("sec-preset", "sec-respack", "sec-params", "sec-audio") }
     }
-    // Rizline 谱面包：桌面端 1.4.0 把「谱面」组整组换成 Rizline 自己的分区
-    val rizlineSection = remember {
-        SectionDef("sec-rizline", "Rizline", listOf(FieldDef.sw("rizlinePhiStyle", "Phi 样式")))
-    }
-    val chartSections = remember(chartEntry?.format) {
-        if (chartEntry?.format == "rizline") {
-            listOf(rizlineSection)
-        } else {
-            val byId = RenderConfigData.chartSections.associateBy { it.id }
-            val moreFields = (byId["sec-more-chart"]?.fields ?: emptyList()) +
-                (RenderConfigData.renderSections.firstOrNull { it.id == "sec-more-render" }?.fields ?: emptyList())
-            buildList {
-                byId["sec-render-item"]?.let { add(it) }
-                byId["sec-chart-bg"]?.let { add(it) }
-                RenderConfigData.renderSections.firstOrNull { it.id == "sec-player" }?.let { add(it) }
-                byId["sec-chart-key"]?.let { add(it) }
-                byId["sec-chart-line"]?.let { add(it) }
-                byId["sec-block-area"]?.let { add(it) }
-                byId["sec-chart-mod"]?.let { add(it) }
-                add(SectionDef("sec-more-chart", "更多", moreFields))
-            }
+    // 上游 2026-12 起 Rizline 谱面也显示同一套谱面分组（Phi 样式固定开启，不再单列分区）。
+    val chartSections = remember {
+        val byId = RenderConfigData.chartSections.associateBy { it.id }
+        buildList {
+            byId["sec-render-item"]?.let { add(it) }
+            byId["sec-chart-bg"]?.let { add(it) }
+            RenderConfigData.renderSections.firstOrNull { it.id == "sec-player" }?.let { add(it) }
+            byId["sec-chart-key"]?.let { add(it) }
+            byId["sec-chart-line"]?.let { add(it) }
+            byId["sec-block-area"]?.let { add(it) }
+            byId["sec-chart-mod"]?.let { add(it) }
+            byId["sec-more-chart"]?.let { add(it) }
         }
     }
 
@@ -771,13 +762,27 @@ private val wideKeys = setOf("fileNameFormat", "resPackPath", "watermark")
 /** 字段网格：把 FieldDef 适配成桌面端 `.cfg-grid` 的 CfgCell。 */
 @Composable
 private fun FieldGrid(fields: List<FieldDef>) {
-    val cells = fields.map { f ->
-        CfgCell(
-            label = f.label,
-            full = f.key in wideKeys,
-            control = { FieldCell(f) },
-        )
+    val context = LocalContext.current
+    // 配置联动（拖影 / 鬼影 / 透明背景 / 罗马模式）改了别的字段时刷新整张表。
+    val revision = RenderConfigData.revision
+    // 资源包是否齐全决定「按键描边 / 岩浆噪域 / Milthm UI」显不显示；读 zip 放 IO 线程，读一次缓存。
+    var packs by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    LaunchedEffect(revision) {
+        packs = withContext(Dispatchers.IO) {
+            AppendantStore.list(context).associate { it.name to it.complete }
+        }
     }
+    val cells = fields
+        .filter { RenderConfigData.isFieldVisible(packs, it.key) }
+        .map { f ->
+            key(f.key, revision) {
+                CfgCell(
+                    label = f.label,
+                    full = f.key in wideKeys,
+                    control = { FieldCell(f) },
+                )
+            }
+        }
     DprConfigGrid(cells = cells, preferColumns = 3)
 }
 
@@ -799,7 +804,8 @@ private val NOTE_DEBUG_FIELDS = listOf(
  */
 @Composable
 private fun FieldCell(field: FieldDef) {
-    var textValue by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
+    val revision = RenderConfigData.revision
+    var textValue by remember(field.key, revision) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
     val debugGear = field.key == "chartDebugNote" || field.key == "chartDebugLine"
     val showGear = when {
         field.children.isNotEmpty() -> field.gearAlways || textValue == "true"
@@ -900,11 +906,13 @@ private fun DebugFieldDialog(
 @Composable
 private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) {
     val context = LocalContext.current
-    var value by remember(field.key) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
+    val revision = RenderConfigData.revision
+    var value by remember(field.key, revision) { mutableStateOf(RenderConfigData.get(field.key).toString()) }
+    val enabled = RenderConfigData.isFieldEnabled(field.key)
     fun commit(v: Any) {
         value = v.toString()
         onValueChange(value)
-        RenderConfigData.set(field.key, v)
+        RenderConfigData.setWithCoupling(field.key, v)
         RenderConfigData.save(context)
         // 与设置页重叠的几项反写过去，避免两页显示不一致。
         if (field.key in setOf("volumeMusic", "volumeSfx", "offsetMs", "speed", "renderJudgeRange")) {
@@ -916,12 +924,13 @@ private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) 
         return
     }
     when (field.type) {
-        FieldType.Switch -> TogglePair(value == "true", onChange = { commit(it) })
+        FieldType.Switch -> TogglePair(value == "true", onChange = { commit(it) }, enabled = enabled)
         is FieldType.Options -> DprDropdown(
             current = value,
             options = field.type.items,
             onPick = { commit(it) },
             modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
         )
         FieldType.Number, FieldType.Time, FieldType.Text, FieldType.Color -> DprTextField(
             value = value,
@@ -932,6 +941,7 @@ private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) 
                 commit(v)
             },
             numeric = field.type == FieldType.Number || field.type == FieldType.Time,
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
         )
     }

@@ -6,7 +6,7 @@
 //! 两条命令都是**同步**的：转一张谱面通常几十毫秒，界面侧放到 IO 线程调用即可。
 
 use crate::dpe::noise_player::VideoSource as _;
-use crate::dpe::{berry, ffmpeg_source::FfmpegSource, malody, noise_player, pjsk, score_calc};
+use crate::dpe::{berry, ffmpeg_source::FfmpegSource, malody, noise_player, pjsk, riztime_merge, score_calc};
 use crate::{json_str, log_error, string_from_java, to_jstring};
 use ndk_sys::{jboolean, jclass, jfloat, jint, jstring, JNIEnv};
 use std::path::Path;
@@ -509,6 +509,60 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_scoreCalcWrite
     })()
     .unwrap_or_else(|err| {
         log_error(&format!("scoreCalcWrite 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 「Riztime 合并」：按内容探测一份谱面是 Rizline 还是 Phigros。
+///
+/// 返回 `ImportProbe` JSON；失败返回 `{"error":"..."}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_riztimeProbe(
+    _: JNIEnv,
+    _: jclass,
+    path: jstring,
+) -> jstring {
+    let path = string_from_java(path);
+    let json = (|| -> anyhow::Result<String> {
+        let probe = riztime_merge::probe_sync(path)?;
+        Ok(serde_json::to_string(&probe)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("riztimeProbe 失败: {err:?}"));
+        err_json(format!("{err:?}"))
+    });
+    to_jstring(&json)
+}
+
+/// 合并 Riztime 到 Phigros 谱面，产物写到 `<output_dir>/<曲名>.Riztime.pez`。
+///
+/// 返回 `{"path":..,"notes":..,"name":..}` 或 `{"error":".."}`。
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_riztimeMerge(
+    _: JNIEnv,
+    _: jclass,
+    rizline_path: jstring,
+    phigros_path: jstring,
+    offset: jfloat,
+    non_riztime_bg: jboolean,
+    note_outline: jboolean,
+    output_dir: jstring,
+) -> jstring {
+    let rizline_path = string_from_java(rizline_path);
+    let phigros_path = string_from_java(phigros_path);
+    let out_dir = string_from_java(output_dir);
+    let json = (|| -> anyhow::Result<String> {
+        let options = riztime_merge::Options {
+            offset: offset as f64,
+            non_riztime_bg: non_riztime_bg != 0,
+            note_outline: note_outline != 0,
+        };
+        let out = riztime_merge::merge_sync(rizline_path, phigros_path, options, out_dir)?;
+        Ok(serde_json::to_string(&out)?)
+    })()
+    .unwrap_or_else(|err| {
+        log_error(&format!("riztimeMerge 失败: {err:?}"));
         err_json(format!("{err:?}"))
     });
     to_jstring(&json)
