@@ -139,7 +139,10 @@ fun RenderPanelScreen(
     fun jump(id: String) {
         val y = rootY[id] ?: return
         val target = (scroll.value + (y - viewportTop[0])).toInt() - with(density) { 8.dp.roundToPx() }
-        scope.launch { scroll.animateScrollTo(target.coerceAtLeast(0)) }
+        // 缓入缓出的滚动定位（约 0.4s），起步与到位都不生硬。
+        scope.launch {
+            scroll.animateScrollTo(target.coerceAtLeast(0), tween(420, easing = PhiEaseInOut))
+        }
     }
 
     // 载入谱面时把谱面信息表单同步成它的元数据（桌面端 chartInfo 同义）
@@ -274,8 +277,8 @@ fun RenderPanelScreen(
                 if (chartEntry != null) {
                     AnimatedVisibility(
                         visible = heroOpen,
-                        enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
-                        exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+                        enter = expandVertically(tween(PhiDurMs, easing = PhiEaseOut)),
+                        exit = shrinkVertically(tween(PhiDurMs, easing = PhiEaseIn)),
                     ) {
                         // revision 变化时重建表单，让 FieldControl 的 remember 重新读回
                         // LaunchedEffect 刚写入的谱面元数据（否则曲名/曲师等一直是空的）。
@@ -776,8 +779,8 @@ private fun RenderSection(
         // 桌面端 PhiSection 的 `v-expand-transition`：分区体高度展开/收起 0.2s。
         AnimatedVisibility(
             visible = open,
-            enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
-            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+            enter = expandVertically(tween(PhiDurMs, easing = PhiEaseOut)),
+            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEaseIn)),
         ) {
             // 导引竖线：位于 section 左缘 9 dp，贯穿整个 body。用 drawBehind 按实际高度画，
             // 不用 IntrinsicSize —— 里面的 DprConfigGrid 用了 BoxWithConstraints（SubcomposeLayout），

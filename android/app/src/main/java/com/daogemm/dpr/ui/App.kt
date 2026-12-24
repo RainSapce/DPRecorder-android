@@ -1,6 +1,7 @@
 package com.daogemm.dpr.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -345,8 +346,8 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         // 界面层。游玩页只叠 HUD，其余页整屏覆盖。
         AnimatedVisibility(
             visible = route !is Route.Play,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(PhiDurMs, easing = PhiEaseOut)),
+            exit = fadeOut(tween(PhiDurMs, easing = PhiEaseIn)),
         ) {
             Box(Modifier.fillMaxSize().background(MaterialBackground)) {
                 androidx.compose.runtime.CompositionLocalProvider(LocalDprEmbedded provides embedded) {

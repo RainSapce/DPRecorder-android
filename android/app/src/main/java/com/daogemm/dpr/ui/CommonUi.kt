@@ -140,14 +140,23 @@ enum class Part(val label: String, val nav: List<String>, val home: String) {
 /** 正与编辑器并排（只占 1/4 屏）时为 true：脚手架此时不画顶栏 / 侧栏，整块让给内容。 */
 val LocalDprEmbedded = compositionLocalOf { false }
 
-/** 桌面端动效令牌：`--phi-duration: 0.2s`、`--phi-ease: cubic-bezier(0.4, 0, 0.2, 1)`。 */
+/**
+ * 动效令牌（保持桌面端 0.2s 时长与「直角、克制」的整体风格，缓动换成自然加减速曲线）：
+ *  - [PhiEase]      桌面端标准曲线 `cubic-bezier(0.4, 0, 0.2, 1)`（兼容保留）；
+ *  - [PhiEaseInOut] 对称缓入缓出：起步慢、中段快、收尾慢（`cubic-bezier(0.65, 0, 0.35, 1)`）；
+ *  - [PhiEaseOut]   缓出（进场）：起步快、收尾柔和停住（`cubic-bezier(0.22, 1, 0.36, 1)`）；
+ *  - [PhiEaseIn]    缓入（退场）：起步慢、离开时加速（`cubic-bezier(0.55, 0, 1, 0.45)`）。
+ */
 val PhiEase = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+val PhiEaseInOut = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
+val PhiEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+val PhiEaseIn = CubicBezierEasing(0.55f, 0f, 1f, 0.45f)
 const val PhiDurMs = 200
 
-/** 颜色过渡（桌面端 `transition: background-color/color/border-color 0.2s cubic-bezier(0.4,0,0.2,1)`）。 */
+/** 颜色过渡：对称缓入缓出，避免匀速硬切。 */
 @Composable
 fun phiColor(target: Color, label: String = "phiColor"): Color =
-    animateColorAsState(targetValue = target, animationSpec = tween(PhiDurMs, easing = PhiEase), label = label).value
+    animateColorAsState(targetValue = target, animationSpec = tween(PhiDurMs, easing = PhiEaseInOut), label = label).value
 
 /** 侧栏里的一个叶子锚点（对应桌面端 `renderGroups[].children[]`）。 */
 data class DprNavLeaf(val label: String, val id: String, val icon: ImageVector? = null)
@@ -248,7 +257,7 @@ fun DprScaffold(
         var resizing by remember { mutableStateOf(false) }
         val sidebarWidth by animateDpAsState(
             targetValue = if (collapsed) 56.dp else navWidth,
-            animationSpec = if (resizing) snap() else tween(PhiDurMs, easing = PhiEase),
+            animationSpec = if (resizing) snap() else tween(PhiDurMs, easing = PhiEaseInOut),
             label = "navWidth",
         )
         Column(Modifier.fillMaxSize()) {
@@ -770,11 +779,11 @@ fun DprGroup(
             Text(if (open) "▴" else "▾", color = Phi.TextTertiary, fontSize = 13.sp)
             Spacer(Modifier.width(12.dp))
         }
-        // 桌面端 `v-expand-transition`：组体高度展开/收起 0.2s。
+        // 桌面端 `v-expand-transition`：组体高度展开/收起 0.2s；展开缓出、收起缓入。
         AnimatedVisibility(
             visible = open,
-            enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
-            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+            enter = expandVertically(tween(PhiDurMs, easing = PhiEaseOut)),
+            exit = shrinkVertically(tween(PhiDurMs, easing = PhiEaseIn)),
         ) {
             Column(
                 Modifier
@@ -1043,8 +1052,8 @@ fun DprPopupMenu(
     ) {
         AnimatedVisibility(
             visibleState = state,
-            enter = fadeIn(tween(PhiDurMs, easing = PhiEase)),
-            exit = fadeOut(tween(PhiDurMs, easing = PhiEase)),
+            enter = fadeIn(tween(PhiDurMs, easing = PhiEaseOut)),
+            exit = fadeOut(tween(PhiDurMs, easing = PhiEaseIn)),
         ) {
             Column(
                 Modifier

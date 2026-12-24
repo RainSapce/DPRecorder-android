@@ -383,7 +383,7 @@ private fun TaskItem(
 ) {
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(150),
+        animationSpec = tween(220, easing = PhiEaseInOut),
         label = "taskChevron",
     )
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -470,8 +470,8 @@ private fun TaskItem(
             // ── 展开详情：200 dp 横幅 + 状态 / 路径 / 操作按钮 ──
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(PhiDurMs, easing = PhiEase)),
-                exit = shrinkVertically(tween(PhiDurMs, easing = PhiEase)),
+                enter = expandVertically(tween(PhiDurMs, easing = PhiEaseOut)),
+                exit = shrinkVertically(tween(PhiDurMs, easing = PhiEaseIn)),
             ) {
                 Column {
                     Box(Modifier.fillMaxWidth()) {

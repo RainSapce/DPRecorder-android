@@ -2,6 +2,7 @@ package com.daogemm.dpr.ui
 
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -98,9 +100,9 @@ fun PhiDialog(
             window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
         }
 
-        // 桌面端 v-dialog 过渡：淡入 + 轻微放大 0.2s。
+        // 桌面端 v-dialog 过渡：淡入 + 轻微放大 0.2s；缓出曲线让放大柔和地停住。
         val enter = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { enter.animateTo(1f, tween(PhiDurMs, easing = PhiEase)) }
+        LaunchedEffect(Unit) { enter.animateTo(1f, tween(PhiDurMs, easing = PhiEaseOut)) }
 
         Box(
             Modifier
@@ -270,21 +272,25 @@ fun PhiProgressBar(progress: Float, modifier: Modifier = Modifier, indeterminate
     ) {
         if (indeterminate) {
             val transition = rememberInfiniteTransition(label = "progress")
+            // 不定态滑块：缓入缓出的往返节奏（起步/收尾都减速），并在循环两端淡入淡出，
+            // 避免匀速滑动到右端后突然跳回左端的机械感。
             val f by transition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(1100, easing = PhiEase),
+                    animation = tween(1500, easing = CubicBezierEasing(0.45f, 0f, 0.55f, 1f)),
                     repeatMode = RepeatMode.Restart,
                 ),
                 label = "progressSlide",
             )
             val w = maxWidth
+            val fade = kotlin.math.sin((f * Math.PI).toFloat()).coerceIn(0f, 1f)
             Box(
                 Modifier
                     .width(w * 0.35f)
                     .fillMaxHeight()
                     .offset(x = w * (f * 1.35f - 0.35f))
+                    .alpha(fade)
                     .background(Phi.Accent),
             )
         } else {

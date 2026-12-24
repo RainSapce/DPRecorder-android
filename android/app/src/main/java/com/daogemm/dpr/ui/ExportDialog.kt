@@ -80,8 +80,8 @@ fun RenderTaskStrip(
     AnimatedVisibility(
         visible = active,
         modifier = modifier,
-        enter = fadeIn(tween(PhiDurMs, easing = PhiEase)),
-        exit = fadeOut(tween(PhiDurMs, easing = PhiEase)),
+        enter = fadeIn(tween(PhiDurMs, easing = PhiEaseOut)),
+        exit = fadeOut(tween(PhiDurMs, easing = PhiEaseIn)),
     ) {
         val task = rawTask ?: lastTask ?: return@AnimatedVisibility
         val pct = if (task.total > 0) task.frame.toFloat() / task.total else 0f
