@@ -148,8 +148,6 @@ object RenderConfigData {
         FieldDef.text("difficulty", "难度文本"),
         FieldDef.num("offsetMs", "偏移（毫秒）", 0),
         FieldDef.num("scoreTotal", "总分", 1000000),
-        FieldDef.text("info.intro", "简介"),
-        FieldDef.text("info.tip", "Tip"),
     )
 
     /** 谱面分组：元素 / 界面 / 按键 / 判定线 / 噪域 / 谱面修改 / 更多。 */
@@ -812,7 +810,7 @@ object RenderConfigData {
 
     private val uiOnlyKeys = setOf(
         "preset", "info.name", "info.composer", "info.charter", "info.illustrator",
-        "info.chart", "info.music", "info.illustration", "info.intro", "info.tip",
+        "info.chart", "info.music", "info.illustration",
         "resolution", "antiAliasing", "encoder", "quality", "maxParticles", "judgeMode",
         "challengeColor", "dynamicBitrateControl", "offsetMs", "scoreTotal",
         "fileNameFormat", "aspectWidth", "aspectHeight", "endingLength",

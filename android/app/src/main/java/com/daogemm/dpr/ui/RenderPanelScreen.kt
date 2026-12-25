@@ -80,7 +80,7 @@ import kotlinx.coroutines.withContext
  *   → 左栏（280 dp，可折叠为 56 dp）：一级导航 + 锚点树（谱面信息 / 渲染组 / 谱面组）
  *   → 内容区（`#151517` 底、24 dp 内边距、滚动联动高亮）：
  *       · 谱面信息横幅（ChartHero：168 dp 高、曲绘 300×158、模糊底 0.55 + 两层遮罩）
- *       · 谱面信息表单（曲名/曲师/谱师/画师 2 栏；谱面文件…总分 3 栏；简介/Tip 整行）
+ *       · 谱面信息表单（曲名/曲师/谱师/画师、谱面文件/音乐文件/曲绘文件、难度标识/定数/难度文本/偏移/总分，两栏网格）
  *       · 「渲染」组（预设配置 · 资源包 · 参数 · 音频）
  *       · 「谱面」组（元素 · 界面 · 玩家 · 按键 · 判定线 · 噪域 · 谱面修改 · 更多）
  *   → 贴底操作条（调整延时 … 游玩 / 预览 / 渲染，强调色实心）
@@ -156,8 +156,6 @@ fun RenderPanelScreen(
         RenderConfigData.set("info.music", e.musicFile)
         RenderConfigData.set("info.illustration", e.illustrationFile)
         RenderConfigData.set("diff", e.diff)
-        RenderConfigData.set("info.intro", e.intro)
-        RenderConfigData.set("info.tip", e.tip)
         // 难度文本：界面显示谱面自带的整串（AT Lv.16）；下发引擎时若未被用户改过，
         // toEngineJson 会按 info.difficulty 原值把它压回空串，避免加载页画出两个 AT。
         RenderConfigData.set("info.difficulty", e.difficulty)
@@ -695,7 +693,7 @@ private fun ChartJacket(path: String) {
 
 // ───────────────────────── 谱面信息表单（RenderView chart-info 插槽） ─────────────────────────
 
-/** 谱面信息表单：曲名/曲师/谱师/画师 2 栏 → 文件/难度/定数/偏移/总分 3 栏 → 简介/Tip 整行。 */
+/** 谱面信息表单：与桌面端 `RenderView.vue` 的 chart-info 插槽一致，12 个条目同一个两栏网格。 */
 @Composable
 private fun ChartInfoForm() {
     val byKey = RenderConfigData.chartInfoFields.associateBy { it.key }
@@ -703,9 +701,8 @@ private fun ChartInfoForm() {
         label = byKey[key]?.label ?: key,
         control = { byKey[key]?.let { FieldControl(it) } },
     )
-    // 与桌面端 `RenderView.vue` 的 chart-info 插槽一致：12 个条目同一个两栏网格
-    // （曲名│曲师 / 谱师│画师 / 谱面文件│音乐文件 / 曲绘文件│难度标识 / 定数│难度文本 / 偏移│总分），
-    // 简介与 Tip 各自独占一行、放在第二个网格（全 full 条目的网格不画栏间竖线）。
+    // 顺序与桌面端一致：
+    // 曲名│曲师 / 谱师│画师 / 谱面文件│音乐文件 / 曲绘文件│难度标识 / 定数│难度文本 / 偏移│总分。
     DprConfigGrid(
         cells = listOf(
             "info.name", "info.composer",
@@ -716,11 +713,6 @@ private fun ChartInfoForm() {
             "offsetMs", "scoreTotal",
         ).map { cell(it) },
         preferColumns = 2,
-    )
-    DprConfigGrid(
-        cells = listOf("info.intro", "info.tip").map { cell(it).copy(full = true, labelWidth = 160.dp) },
-        preferColumns = 1,
-        topPadding = 0.dp,
     )
 }
 
@@ -997,7 +989,6 @@ private fun FieldControl(field: FieldDef, onValueChange: (String) -> Unit = {}) 
             },
             numeric = field.type == FieldType.Number || field.type == FieldType.Time,
             enabled = enabled,
-            placeholder = if (field.key == "info.tip") "留空则随机选择" else "",
             modifier = Modifier.fillMaxWidth(),
         )
     }
