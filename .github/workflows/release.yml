@@ -1,0 +1,150 @@
+name: release
+
+# 推 v* 标签 → 编译双 ABI → 打包 APK → 发布 GitHub Release（附带 APK）。
+# 也可在 Actions 页面手动 Run workflow 并填 tag（例如 v1.4.0）。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v1.4.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:=/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          [ -n "$SDKMANAGER" ] || { echo "找不到 sdkmanager" >&2; exit 1; }
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+
+      - name: NDK + platform + build-tools
+        run: |
+          set -euo pipefail
+          for v in 29.0.14206865 28.2.13676358 27.0.12077973; do
+            if "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;$v" >/dev/null 2>&1; then
+              echo "NDK: $v"
+              break
+            fi
+          done
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-36"
+          for bt in 36.0.0 35.0.0; do
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "build-tools;$bt" >/dev/null 2>&1 && break
+          done
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/platforms"
+
+      - name: Rust + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: android-dual-abi-v1
+
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: 编译双 ABI native 库
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          NDK="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+          [ -n "$NDK" ] || { echo "找不到 NDK" >&2; exit 1; }
+          export ANDROID_NDK_HOME="$NDK"
+          export ANDROID_NDK_ROOT="$NDK"
+          echo "NDK=$NDK"
+
+          # 旧 fork 地址映射到 Mivik 仓库：Cargo 解析 git 源时不再撞 404。
+          export GIT_CONFIG_COUNT=3
+          export GIT_CONFIG_KEY_0=url.https://github.com/Mivik/prpr-macroquad.insteadOf
+          export GIT_CONFIG_VALUE_0=https://github.com/2278535805/prpr-macroquad
+          export GIT_CONFIG_KEY_1=url.https://github.com/Mivik/prpr-miniquad.insteadOf
+          export GIT_CONFIG_VALUE_1=https://github.com/2278535805/prpr-miniquad
+          export GIT_CONFIG_KEY_2=url.https://github.com/Mivik/sasa.insteadOf
+          export GIT_CONFIG_VALUE_2=https://github.com/2278535805/sasa
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a
+          for abi in arm64-v8a armeabi-v7a; do
+            echo "=== building $abi ==="
+            cargo ndk -t "$abi" -o android/app/src/main/jniLibs build -p dps-android --release
+          done
+
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          cp "$SYSROOT/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
+          cp "$SYSROOT/arm-linux-androideabi/libc++_shared.so" android/app/src/main/jniLibs/armeabi-v7a/
+          ls -lh android/app/src/main/jniLibs/*/
+
+      - name: Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 打包 APK
+        run: |
+          cd android
+          gradle --no-daemon --stacktrace assembleDebug
+
+      - name: 产物信息
+        run: |
+          ls -lh android/app/build/outputs/apk/debug/
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/.*/libdps_engine.so|assets/font.ttf|AndroidManifest.xml' | head -20
+
+      # 以下两步是本工作流与 android.yml 的差异所在。
+      - name: 整理 Release 产物
+        run: |
+          set -euo pipefail
+          echo "TAG=$TAG"
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/DPRecorder-${TAG}-android-dual-abi.apk"
+          ls -lh release-assets
+          sha256sum release-assets/*.apk
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "TAG=$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，改为上传/覆盖 APK"
+            gh release upload "$TAG" release-assets/*.apk --clobber
+          else
+            gh release create "$TAG" release-assets/*.apk \
+              --title "DPRecorder ${TAG} · Android（双 ABI）" \
+              --generate-notes
+          fi
