@@ -31,7 +31,7 @@ exclude = [
 [workspace.package]
 version = "1.4.0"
 license = "GPL-3.0-only"
-authors = ["HLMC", "Mivik", "DaogeMM"]
+authors = ["HLMC", "Mivik", "DaogeMM", "RainSpace"]
 repository = "https://github.com/DaogeMM/DPRecorder"
 
 # DPR 那份 release 配置：member 里的 profile 会被 cargo 忽略，必须放根上

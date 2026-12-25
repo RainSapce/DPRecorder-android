@@ -11,7 +11,7 @@ DPRecorder 是 **Phigros / RPE 谱面渲染器**，分三块：
 - **DPR**（`DPR/`）：Tauri 2 桌面壳 —— Vue 3 界面 + Rust 后端（`src-tauri/`，crate `dpr`）；
 - **Android 版**（`android/` + `DPS/dps-android/`）：Kotlin + Jetpack Compose 外围界面 + JNI 宿主，引擎编成 `libdps_engine.so`。
 
-本仓库 `RainSapce/DPRecorder-android` 是 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 **fork**，主要维护 Android 移植，桌面端跟随上游同步。应用 ID `com.daogemm.dpr`，当前版本 `1.4.0`。
+本仓库 `RainSapce/DPRecorder-android` 是 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 **fork**，由 **RainSpace**（[@RainSapce](https://github.com/RainSapce)）维护，主要维护 Android 移植，桌面端跟随上游同步。应用 ID `com.daogemm.dpr`，当前版本 `1.4.0`。
 
 ## 2. 仓库地图
 
