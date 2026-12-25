@@ -145,6 +145,6 @@ jobs:
             gh release upload "$TAG" release-assets/*.apk --clobber
           else
             gh release create "$TAG" release-assets/*.apk \
-              --title "DPRecorder ${TAG} · Android（双 ABI）" \
+              --title "DPRecorder-android ${TAG} · Android（双 ABI）" \
               --generate-notes
           fi

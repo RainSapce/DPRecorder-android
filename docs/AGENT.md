@@ -5,7 +5,7 @@
 
 ## 1. 项目概览
 
-DPRecorder 是 **Phigros / RPE 谱面渲染器**，分三块：
+**DPRecorder-android** 是 [DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 Android 移植分支，也是 **Phigros / RPE 谱面渲染器**，分三块：
 
 - **DPS**（`DPS/`）：Rust 引擎与播放器 —— 谱面解析、判定、macroquad/GL 渲染；
 - **DPR**（`DPR/`）：Tauri 2 桌面壳 —— Vue 3 界面 + Rust 后端（`src-tauri/`，crate `dpr`）；

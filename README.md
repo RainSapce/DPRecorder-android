@@ -1,6 +1,6 @@
-# DPRecorder
+# DPRecorder-android
 
-**Phigros / RPE 谱面渲染器**（桌面端 + Android 移植版）
+**DPRecorder 的 Android 移植分支** · Phigros / RPE 谱面渲染器（桌面端 + Android）
 
 > **Android 移植分支（DPRecorder-android）**：由 **RainSpace**（[@RainSapce](https://github.com/RainSapce)）维护，fork 自 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)，桌面端与上游同步。Android 移植说明见 [`android/README.md`](android/README.md)，AI 编码代理 / 贡献者指南见 [`docs/AGENT.md`](docs/AGENT.md)，完整出处与致谢见 [`NOTICE`](NOTICE)。
 
