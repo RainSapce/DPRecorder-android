@@ -50,7 +50,7 @@
 
 ## 5. 致谢
 
-**RainSpace**（[@RainSapce](https://github.com/RainSapce)，本仓库 Android 移植的维护者）；**DaogeMM**（[DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)，本仓库的 fork 来源与桌面端基础）；Phi-Recorder 的作者 **HLMC**、**Mivik**；Phira 与 phira-render 的 **TeamFlos** 及其贡献者；Phira-Pro 的维护者；RE:CH-RZL-RUST 的作者 **CHCAT1320**（Rizline 谱面渲染器，`DPS/dps/src/rizline/` 由它移植而来）；**Maturing-Etern** 的 [Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)（Milthm UI 的参考实现，HUD、判定线、命中特效与背景处理照它改写）；[PhiZone/player](https://github.com/PhiZone/player) 的作者与贡献者（内置片段着色器与谱面着色器约定）；以及所有被直接或间接引用的开源项目作者。
+**DaogeMM**（[DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)，本仓库的 fork 来源与桌面端基础）；Phi-Recorder 的作者 **HLMC**、**Mivik**；Phira 与 phira-render 的 **TeamFlos** 及其贡献者；Phira-Pro 的维护者；RE:CH-RZL-RUST 的作者 **CHCAT1320**（Rizline 谱面渲染器，`DPS/dps/src/rizline/` 由它移植而来）；**Maturing-Etern** 的 [Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)（Milthm UI 的参考实现，HUD、判定线、命中特效与背景处理照它改写）；[PhiZone/player](https://github.com/PhiZone/player) 的作者与贡献者（内置片段着色器与谱面着色器约定）；以及所有被直接或间接引用的开源项目作者；**RainSpace**（[@RainSapce](https://github.com/RainSapce)，本仓库 Android 移植的维护者）。
 
 ## 6. 非官方声明
 
