@@ -66,7 +66,25 @@ cd android && ./gradlew assembleDebug     # CI 与 release 工作流用的就是
 
 ### 桌面端
 
-仅 Windows x64，步骤见 `README.md`「构建方式 → 桌面端」：先放 FFmpeg 静态库（`prpr-avc` 必需）、`pnpm --dir DPR install`、构建 `DPR/public/player` wasm，再 `cargo tauri build`（或 `run_recorder.bat` / `run_simulator.bat`）。改到 `DPS/dps` 共享代码时应至少保证桌面侧可编译（例如 `cargo check -p dps` / `cargo build -p dpr`，按本机环境）。
+为保持可读性，README 只给摘要；完整步骤在这里。
+
+需要 Windows 10/11 (x64)、Rust（MSVC target）、Microsoft C++ Build Tools、WebView2 Runtime、Node.js 20.19+ 或 22.12+ 与 pnpm。首次构建按顺序：
+
+1. **FFmpeg 静态库**（`prpr-avc` 链接用，仓库不带）：到 [prpr-avc-ffmpeg](https://github.com/TeamFlos/prpr-avc-ffmpeg/releases/latest) 下载 `x86_64-pc-windows-msvc.tar.gz`，把 `libavcodec.a`、`libavformat.a`、`libavutil.a`、`libswresample.a`、`libswscale.a` 解压到 `DPS\prpr-avc\static-lib\x86_64-pc-windows-msvc\`。`z.lib` 已在仓库该目录（缺了会报 `LNK1181`）；换自编库可设 `PRPR_AVC_LIBS` 指向。
+2. **前端依赖**：`pnpm --dir DPR install`（一次即可）。
+3. **网页版引擎**（编辑器预览用）：`powershell -NoProfile -ExecutionPolicy Bypass -File DPR\public\player\build.ps1`。需要 `rustup target add wasm32-unknown-unknown` 与 `cargo install wasm-bindgen-cli --version 0.2.129`（与 `Cargo.lock` 的 `wasm-bindgen` 一致）。
+
+```powershell
+cd <仓库根>
+.\run_recorder.bat              # 开发模式启动记录器（等价于 DPR 里 cargo tauri dev）
+.\run_simulator.bat             # 开发模式启动 DPSimulator（cargo run -p dps-main）
+cd DPR && cargo tauri build     # 出安装包 → <仓库根>\target\release\bundle\
+```
+
+- 只编 Rust 后端：`cargo build -p dpr` → `target\debug\DPRecorder.exe`；无界面渲染 `DPRecorder.exe --render -i <谱面.pez|.json> -o <输出目录>`（另有 `--batch` / `--watch` / `--preview` / `--play` / `--tweakoffset`）。
+- 改过前端要先 `pnpm build` 才会进 exe；`cargo build -p dpr` 默认是 dev 形态（加载 `devUrl`，配 `pnpm dev`），正式带前端需 `--features custom-protocol`（`cargo tauri build` 即如此）。
+- 运行时目录跟随 exe（`assets/`、`config.toml`、`appendant/`、`output/`、`logs/` 都在 exe 旁），`target/` 位置不要随便挪。
+- 改到 `DPS/dps` 共享代码时应至少保证桌面侧可编译（例如 `cargo check -p dps` / `cargo build -p dpr`，按本机环境）。
 
 ### 检查清单
 
