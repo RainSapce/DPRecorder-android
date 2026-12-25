@@ -1,6 +1,6 @@
 # NOTICE —— AI 生成警告、出处、许可与致谢
 
-本文件说明 DPRecorder（本仓库）的**开发方式（AI 生成）**、**代码谱系**、**第三方素材归属**与**致谢**。**GitHub 上的上游仓库才是权威来源**，本文件只是索引。
+本文件说明 **DPRecorder** 的**开发方式（AI 生成）**、**代码谱系**、**第三方素材归属**与**致谢**。本文件随 `RainSapce/DPRecorder-android`（[DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 fork，以下称「本仓库」）分发；**各上游仓库才是其自身代码的权威来源**，本文件只是索引，继承自上游的声明仍然有效。
 
 ## 1. 开发方式 —— AI 生成警告（先读这一节）
 
@@ -12,8 +12,10 @@
 
 ## 2. 代码出处
 
-| 本仓库 | 直接上游 | 许可证 |
+| 本仓库部件 | 直接上游 | 许可证 |
 | --- | --- | --- |
+| `DPR/`、`DPS/` 及仓库原有文件（本仓库继承自） | [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) —— 本仓库是它的 fork，桌面端跟随它同步 | GPL-3.0 |
+| `android/`、`DPS/dps-android/`（Android 移植：Compose 界面 + JNI 宿主） | 本仓库新增，基于上方 GPL-3.0 的 `DPS/` 引擎与 `assets/` 素材 | GPL-3.0 |
 | `DPR/`（渲染器，crate `dpr`，exe `dpr.exe`） | [2278535805/Phi-Recorder](https://github.com/2278535805/Phi-Recorder)（旧名 `phigros-recorder`、`Not-Phira-render`，旧地址会重定向） | GPL-3.0 |
 | ↑ DPR 谱系的源头 | [TeamFlos/phira-render](https://github.com/TeamFlos/phira-render) —— Phira 谱面渲染器，Phi-Recorder 是它的 fork | Apache-2.0（与 GPL-3.0 单向兼容，并入本仓库后按 GPL-3.0 分发） |
 | `DPS/`（引擎，crate `dps` / `dps-ui` / `dps-main` / `prpr-avc` / `prpr-pbc`） | [2278535805/phire](https://github.com/2278535805/phire) —— 上游 crate 原名 `phire` / `phire-ui` | GPL-3.0 |
@@ -33,7 +35,8 @@
 - 其中 `DPR/` 谱系含按 **Apache-2.0** 提供的上游代码（`phira-render`），原文见 `LICENSES/`。Apache-2.0 与 GPL-3.0 **单向兼容**：这部分代码并入本仓库后，整体按 GPL-3.0 分发。
 - `DPS/dps/src/rizline/` 来自 **MIT** 许可的 RE:CH-RZL-RUST，原文见 `LICENSES/MIT-ch-rzl-rust.txt`。MIT 与 GPL-3.0 兼容，这部分代码并入本仓库后同样整体按 GPL-3.0 分发；再分发时请保留那份 MIT 声明与版权行。
 - `DPS/dps/src/core/shaders/` 的 10 个基础着色器来自 **MPL-2.0** 许可的 [PhiZone/player](https://github.com/PhiZone/player)，原文见 `LICENSES/MPL-2.0.txt`。MPL-2.0 与 GPL-3.0 兼容，这些着色器并入本仓库后按 GPL-3.0 整体分发；再分发时请保留 MPL-2.0 声明与对应源文件。
-- 再分发本程序或其源码时，请一并满足 GPL-3.0 的**源码提供**与**许可证保留**要求。
+- Android 端（`android/`）以 Kotlin 编写，依赖 AndroidX、Jetpack Compose、Kotlin 标准库、kotlinx.coroutines 等组件（Apache-2.0 等宽松许可，具体以各构件与 Gradle 依赖元数据为准）；这些库随 APK 打包，与 GPL-3.0 兼容。
+- 再分发本程序或其源码时，请一并满足 GPL-3.0 的**源码提供**与**许可证保留**要求；打包的 APK 若含第三方二进制（如随包的 FFmpeg 可执行文件），还须一并遵守该二进制的许可证与源码提供义务。
 
 ## 4. 第三方素材（不在 GPL-3.0 覆盖范围内）
 
@@ -47,7 +50,7 @@
 
 ## 5. 致谢
 
-Phi-Recorder 的作者 **HLMC**、**Mivik**；Phira 与 phira-render 的 **TeamFlos** 及其贡献者；Phira-Pro 的维护者；RE:CH-RZL-RUST 的作者 **CHCAT1320**（Rizline 谱面渲染器，`DPS/dps/src/rizline/` 由它移植而来）；**Maturing-Etern** 的 [Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)（Milthm UI 的参考实现，HUD、判定线、命中特效与背景处理照它改写）；[PhiZone/player](https://github.com/PhiZone/player) 的作者与贡献者（内置片段着色器与谱面着色器约定）；以及所有被直接或间接引用的开源项目作者。
+**DaogeMM**（[DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)，本仓库的 fork 来源与桌面端基础）；Phi-Recorder 的作者 **HLMC**、**Mivik**；Phira 与 phira-render 的 **TeamFlos** 及其贡献者；Phira-Pro 的维护者；RE:CH-RZL-RUST 的作者 **CHCAT1320**（Rizline 谱面渲染器，`DPS/dps/src/rizline/` 由它移植而来）；**Maturing-Etern** 的 [Mil-Recorder](https://github.com/Maturing-Etern/Mil-Recorder)（Milthm UI 的参考实现，HUD、判定线、命中特效与背景处理照它改写）；[PhiZone/player](https://github.com/PhiZone/player) 的作者与贡献者（内置片段着色器与谱面着色器约定）；以及所有被直接或间接引用的开源项目作者。
 
 ## 6. 非官方声明
 

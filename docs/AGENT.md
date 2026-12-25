@@ -1,0 +1,117 @@
+# AGENT.md —— 给 AI 编码代理与贡献者的仓库指南
+
+> 动手前先读本文。若与用户当前指令冲突，以用户指令为准。
+> 本仓库大量代码由 AI 生成：**模型输出可能有错**，一切以代码与实测为准（声明见 [`NOTICE`](../NOTICE) 第 1 节）。
+
+## 1. 项目概览
+
+DPRecorder 是 **Phigros / RPE 谱面渲染器**，分三块：
+
+- **DPS**（`DPS/`）：Rust 引擎与播放器 —— 谱面解析、判定、macroquad/GL 渲染；
+- **DPR**（`DPR/`）：Tauri 2 桌面壳 —— Vue 3 界面 + Rust 后端（`src-tauri/`，crate `dpr`）；
+- **Android 版**（`android/` + `DPS/dps-android/`）：Kotlin + Jetpack Compose 外围界面 + JNI 宿主，引擎编成 `libdps_engine.so`。
+
+本仓库 `RainSapce/DPRecorder-android` 是 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 的 **fork**，主要维护 Android 移植，桌面端跟随上游同步。应用 ID `com.daogemm.dpr`，当前版本 `1.4.0`。
+
+## 2. 仓库地图
+
+| 路径 | 作用 |
+| --- | --- |
+| `DPS/dps/` | 引擎核心库（`dps`）：解析、判定、渲染、`core/audio.rs`（symphonia）、`core/video.rs`（`VideoSource`）、`core/video_android.rs`（MediaCodec）、`rizline/`、`scene/game.rs` 等 |
+| `DPS/dps-android/` | **本仓库新增**的 Android 宿主 crate（`dps-android`，编出 `libdps_engine.so`）：`src/lib.rs`（JNI）、`src/engine.rs`（主循环）、`src/export.rs`、`src/dpe/`（谱面导出、FFmpeg 源、判定/计分等） |
+| `DPS/dps-ui/` | 引擎自带 UI（macroquad 页面）；Android 不用它，界面由 Compose 重写，谱面内 HUD 仍由引擎画 |
+| `DPS/dps-main/` | 瘦入口可执行文件 `DPSimulator` |
+| `DPS/prpr-avc/`、`DPS/prpr-pbc/` | 桌面音视频编解码（FFmpeg 静态库）、谱面格式转换 CLI |
+| `DPS/vendor/` | `prpr-macroquad` / `prpr-miniquad` / `sasa` 三个 fork 的源码，由根 `Cargo.toml` 的 `[patch]` 引入 |
+| `DPR/src/` | 桌面前端（Vue 3 + Vuetify）；`DPR/src-tauri/` 是桌面后端 |
+| `android/app/src/main/java/com/daogemm/dpr/` | Android Kotlin 代码：`MainActivity.kt`、`EditorActivity.kt`、`QuadSurface.java`、`engine/`（`NativeEngine`、`EngineEvents`、`VideoDecoder`、`Ffmpeg`…）、`chart/`、`settings/GameSettings.kt`、`editor/`、`ui/` |
+| `android/app/build.gradle.kts` | `versionName` / `versionCode`、`minSdk 26`、`targetSdk 28`、双 ABI、`noCompress` 列表、`syncEngineAssets` |
+| `assets/` | 运行资源的**唯一真源**（桌面直接读；Android 由 Gradle 同步进 APK） |
+| `docs/` | `docs/rpen-rendering.md`（RPEN 噪域/渲染改动表）、本文件 |
+| `LICENSES/` | 第三方许可证原文（Apache-2.0 / MIT-ch-rzl-rust / MPL-2.0） |
+| `.github/workflows/` | `android.yml`（main 推送 / 手动 → 双 ABI 构建 + artifact）、`release.yml`（`v*` 标签 / 手动填 tag → 构建并发布 Release） |
+
+## 3. 必须守住的约束
+
+1. **许可证**：整体 GPL-3.0-only。只并入与 GPL-3.0 兼容的代码/素材；新增或改动第三方代码时，同步更新 `NOTICE` 与 `LICENSES/`（保留原版权声明）。
+2. **AI 生成声明**：`NOTICE` 第 1 节与 `README.md` 的警告块必须保留并保持准确。
+3. **不入库**：`target/`、`android/.gradle/`、`android/build/`、`android/app/build/`、`android/local.properties`、`android/app/src/main/jniLibs/`、生成的 `android/app/src/main/assets/*`、`node_modules/`、`dist/`、`*.so`、密钥/keystore、日志——均已被 `.gitignore` 排除，不要强制添加。
+4. **资源只改根 `assets/`**：Android 的 `app/src/main/assets/` 是 `syncEngineAssets`（Gradle `Sync`）从根 `assets/` **平铺**生成的，改了会被覆盖。APK 里必须正好是 `assets/font.ttf`，**不要多套一层 `assets/assets/`**（路径规则见 `android/README.md` §3.1）。新增资源类型时检查 `noCompress` 列表（`ttf/otf/yml/yaml/json/toml/txt/frag/vert/glsl/bin`），否则 `AAssetManager` 读不到压缩资源。
+5. **不要再改依赖地址**：`2278535805/*` 的 4 个 git 依赖已失效，不要在 `Cargo.toml` / `Cargo.lock` 里把 URL 改成 `Mivik/*`（会导致同 crate 双源、编译期类型不匹配）。用 git 层 `url.<新>.insteadOf` 重写（见 `android/README.md` §3.6 / §4.2 与 CI 的 `GIT_CONFIG_COUNT`），或走根 `Cargo.toml` 已有的 `[patch]` + `DPS/vendor/`。
+6. **版本号同步**：根 `Cargo.toml` 的 `[workspace.package] version`、`android/app/build.gradle.kts` 的 `versionName` 与 `versionCode`（当前 `1.4.0` / `10400`）必须一起改；Release tag 用 `vX.Y.Z` 且与版本一致。
+7. **别弄坏桌面端**：Android 专属改动放在 `android/` 或 `DPS/dps-android/`；必须在 `DPS/dps/` 里动共享代码时，用 `#[cfg(target_os = "android")]` 或 trait（如 `VideoSource`）隔离，并在 `android/README.md` §5 的差异表登记。
+8. **文档与代码冲突时以代码和构建文件为准**（部分注释/文档有历史遗留）；顺手修文档，别照抄过时描述。
+
+## 4. 构建、检查与验证
+
+### Android
+
+依赖：**JDK 21**（JDK 27 会让 Gradle 8.13 直接退出）、Android SDK（`platforms;android-36`、`build-tools;36.x`）、NDK（r29）、Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`、`cargo-ndk`。
+
+```bash
+# 1) 双 ABI 原生库（输出到 android/app/src/main/jniLibs/<abi>/，目录已被忽略）
+cargo ndk -t arm64-v8a   -o android/app/src/main/jniLibs build -p dps-android --release
+cargo ndk -t armeabi-v7a -o android/app/src/main/jniLibs build -p dps-android --release
+
+# 2) 从同一个 NDK sysroot 拷 libc++_shared.so 到两个 ABI 目录（缺了一打开就闪退）
+
+# 3) 打包（首次或改了 assets 时，preBuild 会自动跑 syncEngineAssets）
+cd android && ./gradlew assembleDebug     # CI 与 release 工作流用的就是 assembleDebug
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+本机有封装脚本：`android/build-native.sh [release|dev]`（Windows 为 `build-native.ps1`）、`android/build-apk.sh [debug|release]`。`release` 变体同样用 debug 签名（`build.gradle.kts` 里显式配置，侧载用），不是生产签名。
+
+**首选验证方式**：提交后看 GitHub Actions `android` 工作流（推 `main` 且命中 `paths` 过滤，或手动 `Run workflow`）。成功产物名 `DPRecorder-<run_number>-dual-abi`，内含 `app-debug.apk`。
+
+### 桌面端
+
+仅 Windows x64，步骤见 `README.md`「构建方式 → 桌面端」：先放 FFmpeg 静态库（`prpr-avc` 必需）、`pnpm --dir DPR install`、构建 `DPR/public/player` wasm，再 `cargo tauri build`（或 `run_recorder.bat` / `run_simulator.bat`）。改到 `DPS/dps` 共享代码时应至少保证桌面侧可编译（例如 `cargo check -p dps` / `cargo build -p dpr`，按本机环境）。
+
+### 检查清单
+
+- 仓库没有独立测试套件/测试工作流，以「编译通过 + 相关设备/桌面实测」为准；改动渲染、判定、音频、输入路径时说明测了什么、在什么设备上测的。
+- 只改文档也要自查链接、版本号、文件名与实际仓库一致。
+
+## 5. Android 端必须知道的运行时约束（踩坑记录）
+
+详细版见 `android/README.md`，改代码前务必过一遍相关小节：
+
+- **资源**：APK 内 `assets/` 必须是平铺的根 `assets/` 内容；`ttf/toml/frag/yml…` 必须在 `noCompress` 里，否则启动即「加载 font.ttf 失败」→ 主循环退出 → `miniquad` 调 `finish()` 把 Activity 一起关掉（表现为闪退）。
+- **`libc++_shared.so`**：两个 ABI 都要带（`dps-android` 的 `DT_NEEDED`），缺了 `loadLibrary` 直接 `UnsatisfiedLinkError`。
+- **Tokio 运行时**：`engine.rs::run()` 必须建 **multi-thread** 运行时并 `enter()`；引擎的 `ExternalFileSystem::load_file` 里是 `spawn_blocking`，没有运行时上下文会 panic，表现为进谱面一直转圈。
+- **日志与 panic**：Android 上 `tracing` 无输出；用 `diag` 通道 / `diag!` 宏，panic 由 `NativeEngine.ensureLoaded()` 装的 hook 打到 logcat，查看：`adb logcat -s DPS`。`engine::run()` 里的错误分支要显式打日志，别静默 `?` 返回。
+- **画面与触摸**：`QuadSurface` 必须常驻最底层，**不要**放进条件渲染（移除后 `surfaceDestroyed` 会停渲染线程）。游玩页除加载遮罩外不要覆盖可点击组件（否则触摸被 Compose 吃掉，引擎收不到按键；暂停按钮是「点两下」）。谱面内 HUD 与判定动画由引擎 `render_ui_*` 绘制，不要搬到 Compose 重写。
+- **场景栈**：`EngineScene` 拦引擎自弹的结算 `NextScene::Overlay` 与暂停返回 `NextScene::Pop`，转成 `finished` / `exited` 事件交给 Compose；别让 Pop 落到 `Main`（会被当成重新进入）。
+- **视频**：Android 走 `VideoDecoder`（MediaCodec）→ 按行拷成紧凑 I420 → native 的 Y/U/V 三纹理，渲染侧 shader 不变；是 CPU 拷贝，重活别再加到主线程/JNI 热路径。
+- **SDK 版本**：`minSdk 26`、`targetSdk 28` 是刻意的 —— 噪域播放器等要 `exec` 解到私有目录的 FFmpeg 可执行文件，API 29+ 的 W^X 限制会禁止；不要随手抬到 33/34/35。`configChanges` 等 Manifest 设置与 `resizeableActivity` 相关项不要改回会触发大屏 Activity 重建循环的写法（`android/README.md` §4.4④）。
+- **验证范围有限**：主要在 24018RPACC（HyperOS 3 / API 36 / 3048×2032）上验证过，另有 `armeabi-v7a` 测试机 `7T641_S75E`；不要假定其他机型、音画同步或重特效帧率已经没问题（`android/README.md` §6）。噪域掉帧先确认是 release 引擎库，再考虑设置里的低分辨率模式。
+
+## 6. 常见改动该动哪里
+
+- **新增/修改渲染或判定配置项**：Rust 配置结构（`DPS/dps` 内的配置/`GameSettings` 对应字段）→ 桌面 `DPR/src/components/ConfigView.vue`（及前后端数据模型/字段表）→ Android `android/app/src/main/java/com/daogemm/dpr/settings/GameSettings.kt` 与设置页 UI、传给引擎的 Config JSON；跑通 JNI 字段往返。
+- **渲染行为改动**：改完在 `docs/rpen-rendering.md` 的表格补一行（行为 + 主要文件）。
+- **Android 专属能力**：优先放 `android/`（Kotlin）或 `DPS/dps-android/`；确实要改 `DPS/dps` 时加平台隔离并在 `android/README.md` §5 登记。
+- **新增运行资源**：放根 `assets/`；确认 Android `noCompress` 覆盖其扩展名，并在真机/CI APK 里检查资源路径。
+- **新增依赖**：先确认许可证与 GPL-3.0 兼容并更新 `NOTICE`；Rust 侧重写根 `Cargo.toml` 与 `Cargo.lock`（只改本机依赖地址无效，见约束 5）；前端锁文件是 `DPR/pnpm-lock.yaml`。
+- **上游同步**：桌面端以 `DaogeMM/DPRecorder` 为准合并，保持 `DPS/dps` 的 Android 差异最小，合并后确认 `android` 与 `release` 工作流仍能构建。
+
+## 7. 发布流程
+
+1. 改版本：根 `Cargo.toml` `[workspace.package] version` = `X.Y.Z`；`android/app/build.gradle.kts` `versionName = "X.Y.Z"`、`versionCode` 递增（当前 1.4.0 → 10400）；必要时同步文档中的版本描述。
+2. 合并/推送到 `main`，等 `android` 工作流通过。
+3. 打 tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`；或在 Actions 手动运行 `release` 工作流，输入 tag（如 `v1.4.0`）。
+4. `release.yml` 会编译双 ABI → 打包 `app-debug.apk` → 命名为 `DPRecorder-<TAG>-android-dual-abi.apk` → `gh release create "$TAG" ... --generate-notes`（Release 已存在时改为 `gh release upload --clobber`）。
+5. 到 Releases 核对：标题、tag、APK 资产、自动生成的说明。**不要移动或复用已发布的 tag**；若只是重传产物，重跑 `release` 工作流并检查 APK 校验值。
+
+## 8. 资料索引
+
+| 想了解 | 看哪里 |
+| --- | --- |
+| 功能、构建、目录总览 | `README.md` |
+| 许可、出处、AI 声明 | `NOTICE`、`LICENSES/`、`Cargo.toml` 工作区元数据 |
+| Android 移植架构与踩坑 | `android/README.md` |
+| 噪域 / 渲染改动清单 | `docs/rpen-rendering.md` |
+| 三个 vendor fork 的来源 | `DPS/vendor/README.md` |
+| CI / 发布 | `.github/workflows/android.yml`、`.github/workflows/release.yml` |
+| 版本与 SDK 配置 | 根 `Cargo.toml`、`android/app/build.gradle.kts`、`android/build.gradle.kts` |

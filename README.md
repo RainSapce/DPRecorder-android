@@ -2,7 +2,7 @@
 
 **Phigros / RPE 谱面渲染器**（桌面端 + Android 移植版）
 
-> **本仓库是 Android 移植分支（DPRecorder-android）**：桌面端代码与上游 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder) 保持同步，另含 Android 版（`android/` 工程 + `DPS/dps-android/` 宿主 crate）。Android 版说明见 [`android/README.md`](android/README.md)。
+> **本仓库是 Android 移植分支（DPRecorder-android）**：fork 自 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)，桌面端代码与上游保持同步，另含 Android 版（`android/` 工程 + `DPS/dps-android/` 宿主 crate）。Android 版说明见 [`android/README.md`](android/README.md)，给 AI 编码代理 / 贡献者的仓库操作指南见 [`docs/AGENT.md`](docs/AGENT.md)。
 
 > [!WARNING]
 > **本项目是 vibe coding 的产物。** 代码、文档、重构与整合大量由 AI 生成 —— 用的是 **DeepSeek V4.1 Flash**（DeepSeek 官方 API，模型 id `deepseek-flash`），人类作者负责提需求、做决定与验收。AI 输出**可能包含错误、过时或不安全的内容**，一切以仓库里的代码和你在本机的实测结果为准；构建、提交、再分发之前请自行审查与测试。完整声明见 [`NOTICE`](NOTICE) 第 1 节。
@@ -12,7 +12,8 @@
 | `DPS/` | 引擎与播放器，6 个 crate：`dps`（核心库）、`dps-ui`、`dps-android`（Android 宿主 + JNI 桥，编出 `libdps_engine.so`）、`dps-main`（瘦入口 exe）、`prpr-avc`（音视频编解码）、`prpr-pbc`（谱面转换 CLI） |
 | `DPR/` | Tauri 2 桌面端：`DPR/src/` 是 Vue 3 + Vuetify 界面（顶部 `Render` / `Editor` 切换），`DPR/src-tauri/` 是 Rust 后端（crate `dpr`，exe `DPRecorder.exe`；编辑器的预览窗口也由它拉起，代码在 `src/dpe/`） |
 | `android/` | Android 版：Gradle 工程 + Kotlin / Jetpack Compose 界面（按桌面端复刻 Render / Editor 两套页面与配置项） |
-| `assets/` | 随仓库分发的运行资源（默认皮肤、字体、音效、图标） |
+| `assets/` | 随仓库分发的运行资源（默认皮肤、字体、音效、图标）；Android 构建时由 Gradle 任务 `syncEngineAssets` 平铺到 APK 的 `assets/` |
+| `docs/` | 技术说明：`docs/rpen-rendering.md`（RPEN 噪域与渲染改动）、`docs/AGENT.md`（AI 编码代理 / 贡献者指南） |
 | `Cargo.toml` | 工作区根，8 个成员：`DPS/` 的 6 个 + `DPR/src-tauri` + `DPR/pez-icon` |
 
 ## fork 网络
@@ -57,9 +58,13 @@ PhiZone/player（MPL-2.0，PhiZone 谱面播放器，不在上面这条谱系上
 
 ### Android 版（本仓库主要用途）
 
-需要 JDK 21、Android SDK（`platforms;android-36`、build-tools 36.x）、NDK（r29）、`cargo-ndk`，以及 Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`。
+**直接安装**：到 [Releases](https://github.com/RainSapce/DPRecorder-android/releases) 下载最新的 `DPRecorder-vX.Y.Z-android-dual-abi.apk`。它是 **arm64-v8a + armeabi-v7a 双 ABI、debug 签名**的侧载包（自用 / 测试用途，不走商店）。
 
-**方式一：GitHub Actions（推荐）** —— 推送到 `main` 自动触发 `.github/workflows/android.yml`，编译两个 ABI 的原生库并打包 APK，到 Actions 页面对应 run 的 artifact 下载（`DPRecorder-<run>-dual-abi`，内含 `app-debug.apk`）。也可在 Actions 页面手动 `Run workflow`。
+从源码构建需要 JDK 21、Android SDK（`platforms;android-36`、build-tools 36.x）、NDK（r29）、`cargo-ndk`，以及 Rust 目标 `aarch64-linux-android` / `armv7-linux-androideabi`。
+
+**方式一：GitHub Actions（推荐）** —— 推送到 `main` 自动触发 `.github/workflows/android.yml`，编译两个 ABI 的原生库并打包 APK，到 Actions 页面对应 run 的 artifact 下载（`DPRecorder-<run_number>-dual-abi`，内含 `app-debug.apk`）。也可在 Actions 页面手动 `Run workflow`。
+
+**发布 Release** —— 推送 `v*` 标签（如 `git push origin v1.4.0`），或在 Actions 页面手动运行 `release` 工作流并填 tag；`.github/workflows/release.yml` 会按同样的双 ABI 流程编译，创建 GitHub Release 并附上 `DPRecorder-<tag>-android-dual-abi.apk`。发版前先把版本号改成一致：根 `Cargo.toml` 的 `[workspace.package] version` 与 `android/app/build.gradle.kts` 的 `versionName` / `versionCode`。
 
 **方式二：本地构建**
 
@@ -118,4 +123,4 @@ cargo tauri build               # 出安装包 → <仓库根>\target\release\bu
 - 整体以 [GNU GPL-3.0](LICENSE) 发布；逐项出处、版权与致谢见 [`NOTICE`](NOTICE)，第三方组件与依赖的许可证见 [`LICENSES/`](LICENSES/)、[`Cargo.lock`](Cargo.lock)、[`DPR/pnpm-lock.yaml`](DPR/pnpm-lock.yaml)。
 - **非官方**：与 Pigeon Games（Phigros）、TeamFlos（Phira）均无任何隶属、授权或赞助关系；相关游戏名与商标归各自权利人。请勿用它伪造游玩成绩或官方内容。
 
-界面与配置项仍在变动，细节一律以代码与实测为准。问题与建议直接联系作者（DaogeMM）。
+界面与配置项仍在变动，细节一律以代码与实测为准。本仓库（Android 移植分支）的问题与建议请在本仓库开 [Issue](https://github.com/RainSapce/DPRecorder-android/issues)；桌面端上游的问题请找 [DaogeMM/DPRecorder](https://github.com/DaogeMM/DPRecorder)。
