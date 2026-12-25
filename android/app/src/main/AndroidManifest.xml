@@ -109,6 +109,22 @@
             android:exported="false" />
 
         <!--
+          游玩 / 预览页：跑在独立进程（`:play`，见 `PlayActivity.kt`）。
+
+          Android 上每个进程各有一份 `dps_engine`（静态状态、GL 线程、EGL 上下文都互不相干），
+          所以导出进行中也能另开一份引擎进谱面游玩 / 预览，两边不抢同一个实例 ——
+          对应桌面端 render 与 play 各自 `spawn_exe()` 一个子进程。主进程（`.MainActivity`）
+          的引擎只管离线导出。
+        -->
+        <activity
+            android:name=".PlayActivity"
+            android:exported="false"
+            android:process=":play"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|navigation|fontScale|locale|layoutDirection"
+            android:theme="@style/AppTheme" />
+
+        <!--
           编辑器：由 Activity Embedding 安排成屏幕右边 3/4，主界面（草稿列表）留左边 1/4。
           见 `SplitLayout.kt`。
 

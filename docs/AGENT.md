@@ -24,7 +24,7 @@
 | `DPS/prpr-avc/`、`DPS/prpr-pbc/` | 桌面音视频编解码（FFmpeg 静态库）、谱面格式转换 CLI |
 | `DPS/vendor/` | `prpr-macroquad` / `prpr-miniquad` / `sasa` 三个 fork 的源码，由根 `Cargo.toml` 的 `[patch]` 引入 |
 | `DPR/src/` | 桌面前端（Vue 3 + Vuetify）；`DPR/src-tauri/` 是桌面后端 |
-| `android/app/src/main/java/com/daogemm/dpr/` | Android Kotlin 代码：`MainActivity.kt`、`EditorActivity.kt`、`QuadSurface.java`、`engine/`（`NativeEngine`、`EngineEvents`、`VideoDecoder`、`Ffmpeg`…）、`chart/`、`settings/GameSettings.kt`、`editor/`、`ui/` |
+| `android/app/src/main/java/com/daogemm/dpr/` | Android Kotlin 代码：`MainActivity.kt`（主进程：渲染面板 / 导出）、`PlayActivity.kt`（`:play` 进程：游玩 / 预览）、`EditorActivity.kt`、`QuadSurface.java`、`engine/`（`NativeEngine`、`EngineEvents`、`VideoDecoder`、`Ffmpeg`…）、`chart/`、`settings/GameSettings.kt`、`editor/`、`ui/` |
 | `android/app/build.gradle.kts` | `versionName` / `versionCode`、`minSdk 26`、`targetSdk 28`、双 ABI、`noCompress` 列表、`syncEngineAssets` |
 | `assets/` | 运行资源的**唯一真源**（桌面直接读；Android 由 Gradle 同步进 APK） |
 | `docs/` | `docs/rpen-rendering.md`（RPEN 噪域/渲染改动表）、本文件 |
@@ -99,6 +99,7 @@ cd DPR && cargo tauri build     # 出安装包 → <仓库根>\target\release\bu
 - **`libc++_shared.so`**：两个 ABI 都要带（`dps-android` 的 `DT_NEEDED`），缺了 `loadLibrary` 直接 `UnsatisfiedLinkError`。
 - **Tokio 运行时**：`engine.rs::run()` 必须建 **multi-thread** 运行时并 `enter()`；引擎的 `ExternalFileSystem::load_file` 里是 `spawn_blocking`，没有运行时上下文会 panic，表现为进谱面一直转圈。
 - **日志与 panic**：Android 上 `tracing` 无输出；用 `diag` 通道 / `diag!` 宏，panic 由 `NativeEngine.ensureLoaded()` 装的 hook 打到 logcat，查看：`adb logcat -s DPS`。`engine::run()` 里的错误分支要显式打日志，别静默 `?` 返回。
+- **进程拆分（导出与游玩并行）**：主进程的引擎实例只负责离线导出（`ExportQueue`）；游玩 / 预览由 `PlayActivity` 在独立进程 `:play`（manifest `android:process=":play"`）里再起一份引擎，对应桌面端 `render` / `play` 各一个子进程。每个进程只有一份 `dps_engine` 静态状态、GL 线程与 EGL 上下文：`QuadNative.initializeContext` / `activityOnCreate` 每进程只能初始化一次（`PlayActivity` 退出时直接结束 `:play` 进程），不要把游玩装载搬回主进程（`engine.rs` 在导出中会拒绝 `Cmd::Load`），也不要在 `:play` 里做导出。
 - **画面与触摸**：`QuadSurface` 必须常驻最底层，**不要**放进条件渲染（移除后 `surfaceDestroyed` 会停渲染线程）。游玩页除加载遮罩外不要覆盖可点击组件（否则触摸被 Compose 吃掉，引擎收不到按键；暂停按钮是「点两下」）。谱面内 HUD 与判定动画由引擎 `render_ui_*` 绘制，不要搬到 Compose 重写。
 - **场景栈**：`EngineScene` 拦引擎自弹的结算 `NextScene::Overlay` 与暂停返回 `NextScene::Pop`，转成 `finished` / `exited` 事件交给 Compose；别让 Pop 落到 `Main`（会被当成重新进入）。
 - **视频**：Android 走 `VideoDecoder`（MediaCodec）→ 按行拷成紧凑 I420 → native 的 Y/U/V 三纹理，渲染侧 shader 不变；是 CPU 拷贝，重活别再加到主线程/JNI 热路径。

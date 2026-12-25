@@ -96,7 +96,10 @@ fun RenderPanelScreen(
     onRender: () -> Unit,
     onTweakOffset: () -> Unit,
     showPlayButton: Boolean = true,
-    /** 导出进行中：游玩 / 预览 / 渲染按钮禁用（引擎单实例，导出中开谱面会冲突卡死）。 */
+    /**
+     * 导出进行中：只在操作条上提示「渲染中也可以游玩 / 预览」。
+     * 游玩 / 预览现在跑在独立进程（`:play` 的 `PlayActivity`），不再禁用按钮。
+     */
     busy: Boolean = false,
     onPart: (Part) -> Unit = {},
 ) {
@@ -458,7 +461,7 @@ private fun RenderActionBar(
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
         if (busy) {
             Text(
-                "正在渲染：可继续点「渲染」排队，游玩 / 预览请等渲染完成",
+                "正在渲染：可继续点「渲染」排队；游玩 / 预览在独立进程运行，照常可用",
                 color = Phi.TextDimmed,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 3.dp),
@@ -471,10 +474,11 @@ private fun RenderActionBar(
             DprTextButton("调整延时", onTweakOffset, enabled = !busy)
             Spacer(Modifier.weight(1f))
             if (showPlayButton) {
-                DprButton("游玩", onPlay, accent = true, enabled = !busy)
+                // 导出与游玩已拆成两个进程：导出进行中也能直接进谱面。
+                DprButton("游玩", onPlay, accent = true, enabled = true)
                 Spacer(Modifier.width(8.dp))
             }
-            DprButton("预览", onPreview, accent = true, enabled = !busy)
+            DprButton("预览", onPreview, accent = true, enabled = true)
             Spacer(Modifier.width(8.dp))
             // 渲染按钮在导出中也保持可点：新任务排进队列，不打断当前渲染。
             DprButton("渲染", onRender, accent = true, enabled = true)

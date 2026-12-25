@@ -1,9 +1,5 @@
 package com.daogemm.dpr.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.daogemm.dpr.MainActivity
+import com.daogemm.dpr.PlayActivity
 import com.daogemm.dpr.QuadSurface
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.chart.ChartRepository
@@ -30,8 +27,6 @@ import com.daogemm.dpr.engine.EngineEvent
 import com.daogemm.dpr.engine.EngineEvents
 import com.daogemm.dpr.engine.ExportQueue
 import com.daogemm.dpr.engine.ExportSpec
-import com.daogemm.dpr.engine.NativeEngine
-import com.daogemm.dpr.engine.PlayResult
 import com.daogemm.dpr.engine.PlayState
 import com.daogemm.dpr.settings.GameSettings
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +44,6 @@ sealed interface Route {
     data object Tasks : Route
     data object Home : Route
     data object Settings : Route
-    data class Play(val entry: ChartEntry) : Route
 
     // ── Editor（DPE）那一条线，与桌面端 `router/index.ts` 的四条路由一一对应 ──
     /** 编辑窗口：草稿列表。 */
@@ -96,16 +90,15 @@ class PlaySession {
 }
 
 /**
- * 应用根。
+ * 应用根（主进程）。
  *
  * 布局上刻意把 `QuadSurface` 放在 **Box 的最底层且常驻**：miniquad 的渲染线程绑定在
  * SurfaceView 的 Surface 上，View 一旦被移除就会收到 `surfaceDestroyed`，引擎跟着停。
- * 所以即使不在游玩页，它也一直在跑（画黑屏），Compose 界面盖在上面。
+ * 主进程的引擎实例现在只负责离线导出（`ExportQueue`），画面平时是黑的，Compose 界面盖在上面。
  */
 @Composable
 fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false) {
     var route by remember { mutableStateOf<Route>(Route.Render) }
-    val session = remember { PlaySession() }
     val context = LocalContext.current
 
     // 编辑器开在右边 3/4 时，左边这 1/4 应该就是「正在编哪份草稿」的列表 ——
@@ -137,13 +130,6 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         com.daogemm.dpr.RenderService.onCancel = { exportQueue.cancelActive() }
         onDispose { com.daogemm.dpr.RenderService.onCancel = null }
     }
-    /**
-     * 已经投给引擎、等它把「加载页」压进场景栈的那张谱面。
-     *
-     * 和旧的「点一下就切到 Play」不同：曲绘解码要几百毫秒，那段时间画面本来是黑的。
-     * 原版是选歌页一直挂着，等加载页准备好了才盖上，所以这里等引擎回报后再切路由。
-     */
-    var pendingPlay by remember { mutableStateOf<ChartEntry?>(null) }
     /** 批量页选中的谱面。 */
     var batchSelection by remember { mutableStateOf<List<ChartEntry>>(emptyList()) }
 
@@ -151,19 +137,25 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
     // 系统的文件选择器是唯一入口：没有谱面库列表，选完即用
     var pickFor by remember { mutableStateOf(PickFor.Render) }
 
-    /** 把一张谱面交给引擎，等它把加载页压进场景栈后才切到游玩页。 */
+    /**
+     * 把一张谱面交给**独立进程**的游玩页（`PlayActivity`，进程 `:play`）。
+     *
+     * 不再在这里调 `NativeEngine.loadChart`：主进程的引擎实例被导出占着（导出中会拒绝装载），
+     * 而 `:play` 进程有自己的一份引擎、GL 线程和 EGL 上下文，导出照常跑的同时也能进谱面。
+     */
     fun startPlay(entry: ChartEntry) {
-        session.reset()
-        session.loading = true
-        session.preview = false
-        pendingPlay = entry
-        NativeEngine.loadChart(
+        val config = RenderConfigData.playEngineJsonFor(
             entry.path,
-            NativeEngine.GameMode.NORMAL,
-            RenderConfigData.playEngineJsonFor(entry.path, autoplay = false, settings = GameSettings.load(context)),
-            Float.NaN,
-            Float.NaN,
+            autoplay = false,
+            settings = GameSettings.load(context),
         )
+        context.startActivity(PlayActivity.intent(context, entry, config, preview = false))
+    }
+
+    /** 预览：自动演示（`autoplay = true`），播完整谱面而不是谱面 info 里的试听区间。 */
+    fun startPreview(entry: ChartEntry) {
+        val config = RenderConfigData.playEngineJsonFor(entry.path)
+        context.startActivity(PlayActivity.intent(context, entry, config, preview = true))
     }
 
     fun toast(message: String) {
@@ -189,12 +181,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
     }
 
     fun pickOne(forRender: Boolean) {
-        // 导出和游玩共用同一个引擎实例；导出中打开谱面（文件选择器 → 装载 → 曲绘解码）
-        // 会和批量渲染抢 CPU/内存，实测能把 launcher3 卡爆。直接拦在这里，等渲染完再选。
-        if (exportQueue.running) {
-            toast("正在渲染，请等渲染完成后再打开谱面")
-            return
-        }
+        // 游玩 / 预览已经拆到 `:play` 独立进程，导出进行中也能照常打开谱面，不再拦。
         pickFor = if (forRender) PickFor.Render else PickFor.Play
         chartPicker.launch(arrayOf("*/*"))
     }
@@ -246,94 +233,22 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         }
     }
 
-    // 引擎事件：全局只收一份，按当前路由决定怎么处理。
+    // 引擎事件（主进程只剩离线导出）：游玩 / 预览的事件由 `:play` 进程里的 `PlayActivity` 自己收。
     LaunchedEffect(Unit) {
         EngineEvents.events.collect { event ->
             when (event) {
-                is EngineEvent.Loading -> session.loading = true
-                is EngineEvent.Loaded -> session.info = event
-                is EngineEvent.Started -> {
-                    session.loading = false
-                    session.started = true
-                    exportQueue.onStarted(event.duration, event.offset)
-                }
-                is EngineEvent.Tick -> {
-                    session.time = event.time
-                    session.state = event.state
-                }
-                is EngineEvent.Finished -> {
-                    // 结算页现在由引擎自己画（`EndingScene`），这里不切路由；
-                    // 只有玩家在结算页点「继续」、栈弹回栈底时才会收到 Exited。
-                    session.finished = true
-                }
-                // 原版加载页已经压进场景栈：这时才把 Compose 那层让开，
-                // 免得曲绘解码那段时间里先黑一帧。
-                is EngineEvent.LoadingPage -> {
-                    pendingPlay?.let { route = Route.Play(it) }
-                    pendingPlay = null
-                }
-                // 引擎的暂停界面里点了「返回」，或结算页点了「继续」：卸载谱面、回选歌页。
-                is EngineEvent.Exited -> {
-                    NativeEngine.unload()
-                    session.reset()
-                    pendingPlay = null
-                    if (route is Route.Play) route = Route.Render
-                }
-                is EngineEvent.Failed -> {
-                    session.failed = event.message
-                    exportQueue.onLoadFailed(event.message)
-                    // 装载失败时画面已经交给引擎了（黑屏），必须主动退回选歌页。
-                    val pending = pendingPlay
-                    if (route is Route.Play || pending != null) {
-                        android.widget.Toast.makeText(
-                            context,
-                            "加载失败：${event.message.take(120)}",
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                        NativeEngine.unload()
-                        session.reset()
-                        pendingPlay = null
-                        route = Route.Render
-                    }
-                }
-                is EngineEvent.Warning -> Unit
-                EngineEvent.Unloaded -> Unit
+                // 离线导出装载完成后引擎会报 `started`（时长 / 偏移），导出队列靠它算总帧数。
+                is EngineEvent.Started -> exportQueue.onStarted(event.duration, event.offset)
+                is EngineEvent.Failed -> exportQueue.onLoadFailed(event.message)
                 is EngineEvent.ExportProgress -> exportQueue.onProgress(event.frame, event.total)
                 EngineEvent.ExportDone -> exportQueue.onDone("")
                 is EngineEvent.ExportError -> exportQueue.onDone(event.message)
+                else -> Unit
             }
         }
     }
 
     BackHandler(enabled = route !is Route.Render && route !is Route.Home) {
-        // 游玩中按返回（键 / 手势）：**不退出谱面**，唤出引擎自己的暂停界面 ——
-        // 与桌面端 DPR 一致，那里这一层就是 `GameScene` 的 overlay（返回 / 重试 / 继续）。
-        // 真正退出要走暂停界面左边那个「返回」图标（`should_exit` → Exited）。
-        if (route is Route.Play) {
-            when {
-                // 结算页没有可暂停的东西，返回就等于「退出」。
-                session.finished -> {
-                    NativeEngine.unload()
-                    session.reset()
-                    route = Route.Render
-                }
-                // 加载页还没退场（`started` 之前）：暂停界面还画不出来，
-                // 这时候按返回就是放弃这次装载，直接收摊。
-                !session.started -> {
-                    NativeEngine.unload()
-                    session.reset()
-                    route = Route.Render
-                }
-                else -> NativeEngine.pause()
-            }
-            return@BackHandler
-        }
-        // 装载途中按返回：引擎那边还挂着一半的场景栈，一起清掉。
-        if (pendingPlay != null) {
-            NativeEngine.unload()
-            session.reset()
-            pendingPlay = null
-        }
         route = Route.Render
     }
 
@@ -343,15 +258,10 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
             factory = { QuadSurface(it) },
         )
 
-        // 界面层。游玩页只叠 HUD，其余页整屏覆盖。
-        AnimatedVisibility(
-            visible = route !is Route.Play,
-            enter = fadeIn(tween(PhiDurMs, easing = PhiEaseOut)),
-            exit = fadeOut(tween(PhiDurMs, easing = PhiEaseIn)),
-        ) {
-            Box(Modifier.fillMaxSize().background(MaterialBackground)) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalDprEmbedded provides embedded) {
-                when (val r = route) {
+        // 界面层。游玩 / 预览已经在 `:play` 进程的 `PlayActivity` 里，这里全部是 Compose 页面。
+        Box(Modifier.fillMaxSize().background(MaterialBackground)) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalDprEmbedded provides embedded) {
+                when (route) {
                     Route.Render -> RenderPanelScreen(
                         chartEntry = renderEntry,
                         activeTab = "渲染",
@@ -363,23 +273,9 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                             renderEntry?.let { startPlay(it) } ?: pickOne(forRender = false)
                         },
                         onPreview = {
-                            renderEntry?.let { entry ->
-                                session.reset()
-                                session.loading = true
-                                session.preview = true
-                                pendingPlay = entry
-                                // 预览播完整谱面，不用谱面 info 里的 preview_start / preview_end。
-                                // 那两个时间是选歌列表的试听片段（约 10~20 秒），DPR 桌面端
-                                // preview.rs 把它当试玩区间用是个 bug —— 移植过来后预览几秒就
-                                // 弹结算页。这里传 NaN 表示不设区间，从 0 播到谱面结尾。
-                                NativeEngine.loadChart(
-                                    entry.path,
-                                    NativeEngine.GameMode.NORMAL,
-                                    RenderConfigData.playEngineJsonFor(entry.path),
-                                    Float.NaN,
-                                    Float.NaN,
-                                )
-                            } ?: pickOne(forRender = true)
+                            // 预览播完整谱面，不用谱面 info 里的 preview_start / preview_end
+                            // （那是选歌列表的试听片段，约 10~20 秒）；`startPreview` 传 autoplay=true。
+                            renderEntry?.let { startPreview(it) } ?: pickOne(forRender = true)
                         },
                         onRender = {
                             renderEntry?.let { entry ->
@@ -436,19 +332,7 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                     Route.ChartMod -> ChartModScreen(
                         repo = repo,
                         onTab = { tab -> route = routeForTab(tab) },
-                        onPreview = { entry ->
-                            session.reset()
-                            session.loading = true
-                            session.preview = true
-                            pendingPlay = entry
-                            NativeEngine.loadChart(
-                                entry.path,
-                                NativeEngine.GameMode.NORMAL,
-                                RenderConfigData.playEngineJsonFor(entry.path),
-                                Float.NaN,
-                                Float.NaN,
-                            )
-                        },
+                        onPreview = { entry -> startPreview(entry) },
                     )
                     Route.NoisePlayer -> NoisePlayerScreen(
                         onTab = { tab -> route = routeForTab(tab) },
@@ -469,7 +353,6 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                     Route.RiztimeMerge -> RiztimeMergeScreen(
                         onTab = { tab -> route = routeForTab(tab) },
                     )
-                    is Route.Play -> Unit
                 }
 
                 // 浮动渲染任务条：和页面同处一层，右下角 align。不额外盖全屏 Box，
@@ -480,19 +363,9 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                     onOpenTasks = { route = Route.Tasks },
                     modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd),
                 )
-                }
             }
         }
-
-        // 游玩页 / 加载页 / 结算页全都由引擎画（原版 `LoadingScene`、`EndingScene`），
-        // Compose 这层在 `Route.Play` 期间不盖任何东西。
     }
-
-    // 引擎失败时把信息挂到会话上，由游玩页显示；这里只保证异常不会静默丢掉。
-    LaunchedEffect(session.failed) {
-        session.failed?.let { android.util.Log.e("DPRecorder", "engine: $it") }
-    }
-
 }
 
 /** 除游玩页之外的通用底色（与引擎主题同一份 `--phi-bg-page`）。 */
