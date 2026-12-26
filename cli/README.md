@@ -1,0 +1,47 @@
+# DPRecorder Android CLI
+
+对齐桌面端 `DPR/src-tauri/src/cli.rs` 的命令行渲染入口：**不需要 root，也不需要 Magisk**。
+`dpr` 只是一个 POSIX sh 脚本，通过 `am broadcast` 把谱面交给已安装的 DPRecorder 应用，
+复用应用内的导出队列（验谱面 → 离屏渲染 → 编码 → 混音 → 落盘）。
+
+## 安装（任选一种）
+
+1. **Termux（无需 root）**
+
+   ```sh
+   unzip DPRecorder-cli.zip -d ~/dpr-cli
+   sh ~/dpr-cli/install.sh --termux
+   dpr --help
+   ```
+
+2. **adb shell / 已 root 但没装 Magisk（无需改系统分区）**
+
+   ```sh
+   unzip DPRecorder-cli.zip -d /data/local/tmp/dpr-cli
+   sh /data/local/tmp/dpr-cli/install.sh --local
+   export PATH=/data/local/bin:$PATH
+   dpr --help
+   ```
+
+   也可以不安装，直接 `sh /data/local/tmp/dpr-cli/dpr --render --input ...` 运行。
+
+3. **Magisk / KernelSU / APatch（可选）**
+
+   刷入 `DPRecorder-cli-magisk.zip`，模块会把同一个 `cli/dpr` 挂载到 `/system/bin/dpr`，
+   全局可直接调用 `dpr`，重启后依然生效。
+
+首次使用请在 DPRecorder 应用内授予「所有文件访问权限」；CLI 会从
+`/sdcard/DPRecorder/out/.dpr-cli/token` 读取应用生成的随机 token 做鉴权。
+
+## 用法
+
+```sh
+dpr --render --input /sdcard/charts/xxx.pez --output /sdcard/DPRecorder/out --fps 120
+dpr --batch /sdcard/charts --resolution 1920x1080 --skip-existing
+dpr --watch /sdcard/charts --json
+```
+
+`--config` / `--preset` / `--quality` / `--codec` / `--timeout` 等选项见 `dpr --help`。
+退出码：`0` 成功，`1` 失败，`2` 参数错误，`3` 因 `--skip-existing` 跳过。
+
+卸载：`sh install.sh` 同目录的 `sh uninstall.sh`；Magisk 模块在 Magisk 里直接移除。

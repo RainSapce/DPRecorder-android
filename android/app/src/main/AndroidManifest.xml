@@ -112,7 +112,8 @@
             android:exported="false" />
 
         <!--
-          命令行渲染入口：Magisk 模块里的 `dpr` 命令通过 `am broadcast` 投递单张谱面。
+          命令行渲染入口：cli/dpr 脚本（adb shell / Termux / root / Magisk 模块均可）
+          通过 `am broadcast` 投递单张谱面；CLI_PING 只用于同步随机 token，无需启动 Activity。
           必须 exported=true 才能接收 shell / Termux 的广播；用应用写到公共目录的随机
           token 做鉴权，避免任意第三方应用触发后台渲染（见 CliBridge.kt）。
         -->
@@ -121,6 +122,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.daogemm.dpr.CLI_RENDER" />
+                <action android:name="com.daogemm.dpr.CLI_PING" />
             </intent-filter>
         </receiver>
 

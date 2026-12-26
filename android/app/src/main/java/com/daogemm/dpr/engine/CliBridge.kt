@@ -18,9 +18,10 @@ import java.io.File
 import java.util.UUID
 
 /**
- * 命令行渲染桥：Magisk 模块里的 `dpr` 命令通过广播把一份谱面交给本应用，
- * 复用 [ExportQueue] 的完整导出链路（引擎装载 → 离屏渲染 → 编码 → 混音 → 落盘），
- * 任务到达终态时把一行 JSON 写回 resultFile，shell 侧据此决定退出码。
+ * 命令行渲染桥：`cli/dpr` 命令（adb shell / Termux / root / Magisk 模块均可）通过广播
+ * 把一份谱面交给本应用，复用 [ExportQueue] 的完整导出链路
+ * （引擎装载 → 离屏渲染 → 编码 → 混音 → 落盘），任务到达终态时把一行 JSON 写回
+ * resultFile，shell 侧据此决定退出码。
  *
  * 鉴权用应用生成并写到 `/sdcard/DPRecorder/out/.dpr-cli/token` 的随机 token：
  * 只有能读到公共存储（adb shell / root / Termux）的调用者才能拿到它，
@@ -28,6 +29,7 @@ import java.util.UUID
  */
 object CliBridge {
     const val ACTION_RENDER = "com.daogemm.dpr.CLI_RENDER"
+    const val ACTION_PING = "com.daogemm.dpr.CLI_PING"
     private const val PREFS = "dpr_cli"
     private const val KEY_TOKEN = "token"
     private const val TAG = "DPR-CLI"
@@ -90,7 +92,7 @@ object CliBridge {
             return
         }
         if (intent.getStringExtra("token").orEmpty() != token(app)) {
-            reject("CLI token 无效，请确认已安装并启用当前版本的 Magisk CLI 模块")
+            reject("CLI token 无效，请重新打开 DPRecorder 并确认使用当前版本的 cli/dpr 脚本")
             return
         }
 
@@ -226,8 +228,11 @@ object CliBridge {
 /** 静态注册的广播入口，供 `am broadcast` 从 shell / Termux 触发。 */
 class CliReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != CliBridge.ACTION_RENDER) return
         val app = context.applicationContext
-        Thread { CliBridge.handle(app, intent) }.start()
+        when (intent.action) {
+            // 只让应用把随机 token 同步到公共目录，不需要启动 Activity 或 root。
+            CliBridge.ACTION_PING -> Thread { CliBridge.ensureToken(app) }.start()
+            CliBridge.ACTION_RENDER -> Thread { CliBridge.handle(app, intent) }.start()
+        }
     }
 }

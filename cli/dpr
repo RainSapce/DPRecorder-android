@@ -1,21 +1,33 @@
 #!/system/bin/sh
-# DPRecorder Android CLI（Magisk 模块安装到 /system/bin/dpr）
+# DPRecorder Android CLI（无需 root / Magisk，adb shell、Termux、root shell 均可直接运行）
 #
 # 对齐桌面端 DPRecorder 的命令行渲染入口，但复用已安装应用的导出队列：
 #   dpr --render --input <谱面> [选项]
 #   dpr --batch <目录> [选项]
 #   dpr --watch <目录> [选项]
 #
+# 安装方式见 cli/README.md；Magisk / KernelSU / APatch 用户也可刷入模块挂载到 /system/bin/dpr。
 # 退出码：0 成功，1 失败，2 参数错误，3 因 --skip-existing 跳过。
 # 日志走 stderr；--json 时把应用回写的结果 JSON 原样打到 stdout。
 
 PKG=com.daogemm.dpr
 ACT=com.daogemm.dpr/.MainActivity
 ACTION=com.daogemm.dpr.CLI_RENDER
+ACTION_PING=com.daogemm.dpr.CLI_PING
 OUT_ROOT=/sdcard/DPRecorder/out
 CLI_DIR=$OUT_ROOT/.dpr-cli
 TOKEN_FILE=$CLI_DIR/token
-SEEN_FILE=/data/local/tmp/dpr-watch-seen
+
+# 临时文件目录：adb shell / root 用 /data/local/tmp；Termux 等普通 app 用户不能写
+# /data/local/tmp，退回 $TMPDIR；都没有就用公共目录下的 .dpr-cli。
+if [ -w /data/local/tmp ]; then
+  TMP_BASE=/data/local/tmp
+elif [ -n "${TMPDIR:-}" ] && [ -w "$TMPDIR" ]; then
+  TMP_BASE=$TMPDIR
+else
+  TMP_BASE=$CLI_DIR
+fi
+SEEN_FILE=$TMP_BASE/dpr-watch-seen
 CHART_EXTS="pez zip json pec mc malody chart"
 
 G_OUTPUT=""
@@ -76,17 +88,28 @@ is_chart_ext() {
   return 1
 }
 
-# 拉起应用并等待它把 CLI token 写到公共目录（首次需要授予所有文件访问权限）。
+# 让应用把 CLI token 写到公共目录（首次需要授予所有文件访问权限）。
+# 先发无需启动 Activity 的 ping 广播（Termux 等受限后台启动场景也能用），
+# 拿不到再回退 am start。token 由应用自身生成，不要求 root 或 Magisk。
 ensure_app() {
-  am start -n "$ACT" >/dev/null 2>&1 || true
+  am broadcast -a "$ACTION_PING" -p "$PKG" >/dev/null 2>&1 || true
   i=0
   while [ ! -s "$TOKEN_FILE" ]; do
     i=$((i + 1))
-    [ "$i" -ge 30 ] && break
+    [ "$i" -ge 2 ] && break
     sleep 1
   done
   if [ ! -s "$TOKEN_FILE" ]; then
-    log "错误：无法连接 DPRecorder（30 秒内没有生成 CLI token）。请先打开应用并授予「所有文件访问权限」。"
+    am start -n "$ACT" >/dev/null 2>&1 || true
+    i=0
+    while [ ! -s "$TOKEN_FILE" ]; do
+      i=$((i + 1))
+      [ "$i" -ge 30 ] && break
+      sleep 1
+    done
+  fi
+  if [ ! -s "$TOKEN_FILE" ]; then
+    log "错误：无法连接 DPRecorder（没有生成 CLI token）。请先打开应用并授予「所有文件访问权限」。"
     return 1
   fi
   TOKEN=$(tr -d '\r\n ' < "$TOKEN_FILE")
@@ -185,7 +208,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --help|-h|help|-help|/help|\?) usage; exit 0 ;;
-    --version|-V|-v|version) echo "DPRecorder CLI (Android) 1.0.0"; exit 0 ;;
+    --version|-V|-v|version) echo "DPRecorder CLI (Android) 1.1.0"; exit 0 ;;
     --input|-i)
       [ $# -ge 2 ] || { log "错误：--input 需要路径参数"; exit 2; }
       TARGET=$2
@@ -272,25 +295,28 @@ case "$G_CODEC" in
   *) log "错误：不支持的编码器：$G_CODEC"; exit 2 ;;
 esac
 
-ensure_app || exit 1
-
 if [ "$MODE" = render ]; then
   if [ -z "$TARGET" ]; then
     log "错误：缺少 --input"
     usage >&2
     exit 2
   fi
+else
+  if [ -z "$TARGET" ] || [ ! -d "$TARGET" ]; then
+    log "错误：不是目录：$TARGET"
+    exit 2
+  fi
+fi
+
+ensure_app || exit 1
+
+if [ "$MODE" = render ]; then
   render_one "$TARGET"
   exit $?
 fi
 
-if [ ! -d "$TARGET" ]; then
-  log "错误：不是目录：$TARGET"
-  exit 2
-fi
-
 # 目录里的谱面文件，按名字排序（与桌面端 cli.rs 一致，日志好对照）。
-LIST=$(mktemp /data/local/tmp/dpr-list.XXXXXX)
+LIST=$(mktemp "$TMP_BASE/dpr-list.XXXXXX")
 ls -1 "$TARGET" | sort | while IFS= read -r name; do
   [ -f "$TARGET/$name" ] || continue
   ext=${name##*.}

@@ -16,6 +16,7 @@ on:
       - DPS/prpr-pbc/**
       - DPS/dps-main/**
       - android/**
+      - cli/**
       - magisk/**
       - assets/**
       - patches/**
@@ -163,7 +164,17 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: 打包 Magisk CLI 模块
+      - name: 打包通用 CLI（无需 root / Magisk）
+        run: bash cli/build.sh
+
+      - name: 上传通用 CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: DPRecorder-cli-${{ github.run_number }}
+          path: cli/dist/DPRecorder-cli.zip
+          if-no-files-found: error
+
+      - name: 打包 Magisk CLI 模块（可选安装方式）
         run: bash magisk/build.sh
 
       - name: 上传 Magisk CLI 模块
