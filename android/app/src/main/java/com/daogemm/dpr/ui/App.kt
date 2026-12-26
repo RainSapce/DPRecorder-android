@@ -279,10 +279,12 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                         },
                         onRender = {
                             renderEntry?.let { entry ->
-                                // 照桌面端：点「渲染」直接入队，没有参数确认弹窗；
+                                // 渲染页点「渲染」已先弹「导出参数」弹窗（分辨率 / 帧率，留空默认
+                                // 1080P60）并写回 RenderConfigData；这里按所选规格入队。
                                 // 导出进行中也不拦 —— 新任务排在后面，等当前渲完自动接着渲。
                                 RenderConfigData.save(context)
-                                val spec = RenderConfigData.exportSpec(1920, 1080, 60)
+                                val fmt = RenderConfigData.exportFormat()
+                                val spec = RenderConfigData.exportSpec(fmt.width, fmt.height, fmt.fps)
                                 exportQueue.enqueue(listOf(entry), spec, clearFirst = false)
                                 toast("已加入渲染队列（${exportQueue.pendingCount} 份待渲染）")
                             } ?: pickOne(forRender = true)
