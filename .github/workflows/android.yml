@@ -82,7 +82,15 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
+          # prpr-avc 的 #[link(kind="static")] 在 Linux 上只有 .so 可用；用 GNU ld 的
+          # INPUT() 脚本把系统动态库伪装成 .a，仅用于宿主单测（不调用视频解码）。
+          mkdir -p .ci-static-libs
+          for lib in avformat avutil avcodec swscale swresample; do
+            printf 'INPUT(/usr/lib/x86_64-linux-gnu/lib%s.so)\n' "$lib" > ".ci-static-libs/lib${lib}.a"
+          done
+          export PRPR_AVC_LIBS="$(pwd)/.ci-static-libs"
           export GIT_CONFIG_COUNT=3
           export GIT_CONFIG_KEY_0=url.https://github.com/Mivik/prpr-macroquad.insteadOf
           export GIT_CONFIG_VALUE_0=https://github.com/2278535805/prpr-macroquad
