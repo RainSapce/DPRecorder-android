@@ -52,6 +52,9 @@ sealed interface EngineEvent {
 
     /** 导出失败 / 取消。 */
     data class ExportError(val message: String) : EngineEvent
+
+    /** 无法识别的引擎事件类型；绝不能误判成 Unloaded。 */
+    data class Unknown(val type: String) : EngineEvent
 }
 
 data class PlayState(
@@ -86,7 +89,8 @@ object EngineEvents {
 
     private const val TAG = "EngineEvents"
 
-    private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
+    // replay 让 Activity/Compose 重建后仍能补到最近一次终态，避免队列停在 RUNNING（R28）。
+    private val _events = MutableSharedFlow<EngineEvent>(replay = 4, extraBufferCapacity = 64)
     val events = _events.asSharedFlow()
 
     fun emit(raw: String) {
@@ -157,7 +161,10 @@ object EngineEvents {
             )
             "export_done" -> EngineEvent.ExportDone
             "export_error" -> EngineEvent.ExportError(o.optString("message"))
-            else -> EngineEvent.Unloaded
+            else -> {
+                Log.w(TAG, "未知引擎事件类型：${o.optString("type")}")
+                EngineEvent.Unknown(o.optString("type"))
+            }
         }
     }
 }

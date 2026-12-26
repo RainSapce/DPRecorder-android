@@ -94,6 +94,7 @@ class VideoDecoder(path: String) : Closeable {
     fun nextFrame(targetUs: Long): ByteArray? {
         val codec = this.codec ?: return null
 
+        var eosDeadline = 0L
         while (true) {
             // 已经有一帧且不早于目标：直接给。画面静止时不必重复解码。
             if (lastPts >= targetUs) return packed
@@ -107,6 +108,8 @@ class VideoDecoder(path: String) : Closeable {
                     if (size < 0) {
                         codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
+                        // 输入 EOS 后继续排空输出，不能一次 TRY_AGAIN_LATER 就停（R12）。
+                        eosDeadline = android.os.SystemClock.elapsedRealtime() + 500L
                     } else {
                         val pts = extractor.sampleTime
                         codec.queueInputBuffer(inIndex, 0, size, pts, 0)
@@ -135,8 +138,10 @@ class VideoDecoder(path: String) : Closeable {
                 }
 
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    // 没数据可出：如果输入也结束了，就是真的没了。
-                    if (inputDone) return packed.takeIf { lastPts >= 0 }
+                    // 输入结束后仍可能有解码器排队的尾帧，只按明确超时收尾。
+                    if (inputDone && android.os.SystemClock.elapsedRealtime() >= eosDeadline) {
+                        return packed.takeIf { lastPts >= 0 }
+                    }
                 }
 
                 // 输出格式变化：`getOutputImage` 会自动跟着新格式走，这里不用重建缓冲，

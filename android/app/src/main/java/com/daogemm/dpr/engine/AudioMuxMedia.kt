@@ -25,6 +25,8 @@ object AudioMuxMedia {
     private const val CHANNELS = 2
     private const val AAC_FRAME = 1024
     private const val TIMEOUT = 20_000L
+    /** 解码 / 编码连续无进展超过这个时长就判故障，避免损坏音频永久卡住混音（R06）。 */
+    private const val STALL_TIMEOUT_MS = 15_000L
 
     /** 解码出来的一段 PCM（交错、float、[-1,1]）。 */
     private class Pcm(val data: FloatArray, val rate: Int, val channels: Int)
@@ -121,12 +123,14 @@ object AudioMuxMedia {
         }
         val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         val srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        var codec: MediaCodec? = null
         try {
             extractor.selectTrack(track)
             if (seekUs > 0) extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
+            val dec = MediaCodec.createDecoderByType(mime)
+            codec = dec
+            dec.configure(format, null, null, 0)
+            dec.start()
             // 按目标时长预估初始容量，减少扩容拷贝；同时保持原始 float 不装箱。
             val estimateFrames = if (durationUs > 0 && durationUs < 3600.0) {
                 (durationUs * srcRate).toLong() + 4096L
@@ -138,56 +142,68 @@ object AudioMuxMedia {
             var enc = MediaCodec.INFO_TRY_AGAIN_LATER
             var rate = srcRate
             var ch = srcCh
+            // seek 后解码器可能吐出早于目标点的样本：以请求的 seekUs 为零点并丢弃更早样本（R14）。
+            val basePts = seekUs
             val limitUs = if (durationUs > 0) (durationUs * 1_000_000).toLong() else Long.MAX_VALUE
-            var basePts = -1L
+            var lastProgress = android.os.SystemClock.elapsedRealtime()
 
             while (true) {
+                var progressed = false
                 if (!inputEof) {
-                    val idx = codec.dequeueInputBuffer(TIMEOUT)
+                    val idx = dec.dequeueInputBuffer(TIMEOUT)
                     if (idx >= 0) {
-                        val buf = codec.getInputBuffer(idx) ?: break
+                        val buf = dec.getInputBuffer(idx) ?: break
                         val size = extractor.readSampleData(buf, 0)
                         if (size < 0) {
-                            codec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            dec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputEof = true
                         } else {
                             val pts = extractor.sampleTime
-                            codec.queueInputBuffer(idx, 0, size, pts, 0)
+                            dec.queueInputBuffer(idx, 0, size, pts, 0)
                             extractor.advance()
                         }
+                        progressed = true
                     }
                 }
-                when (val o = codec.dequeueOutputBuffer(info, TIMEOUT)) {
+                when (val o = dec.dequeueOutputBuffer(info, TIMEOUT)) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val f = codec.outputFormat
+                        val f = dec.outputFormat
                         rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, rate)
                         ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, ch)
                         enc = f.getInteger(MediaFormat.KEY_PCM_ENCODING, enc)
                         sawOutputFormat = true
+                        progressed = true
                     }
                     MediaCodec.INFO_TRY_AGAIN_LATER -> {}
                     else -> if (o >= 0) {
-                        val buf = codec.getOutputBuffer(o)
+                        val buf = dec.getOutputBuffer(o)
                         if (buf != null && info.size > 0 && sawOutputFormat) {
-                            // 用第一条有效帧的 pts 做基准：seek 后解码器吐出的样本时间可能比 seek 点早。
-                            if (basePts < 0) basePts = info.presentationTimeUs
-                            if (info.presentationTimeUs - basePts <= limitUs) {
+                            if (info.presentationTimeUs >= basePts &&
+                                info.presentationTimeUs - basePts <= limitUs
+                            ) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
-                                val pcm = toFloat(buf, enc)
-                                out.append(pcm)
+                                out.append(toFloat(buf, enc))
                             }
                         }
                         val eof = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        codec.releaseOutputBuffer(o, false)
+                        dec.releaseOutputBuffer(o, false)
+                        progressed = true
                         if (eof) break
                     }
                 }
+                if (!progressed && android.os.SystemClock.elapsedRealtime() - lastProgress > STALL_TIMEOUT_MS) {
+                    throw IllegalStateException("音频解码无进展超时：${file.name}")
+                }
+                if (progressed) lastProgress = android.os.SystemClock.elapsedRealtime()
             }
-            codec.stop()
-            codec.release()
+            dec.stop()
+            dec.release()
+            codec = null
             return Pcm(out.toFloatArray(), rate, ch)
         } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             extractor.release()
         }
     }
@@ -240,11 +256,13 @@ object AudioMuxMedia {
     private fun muxVideoAndAudio(video: File, mix: FloatArray, out: File) {
         val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val vExtractor = MediaExtractor()
-        var vTrack = -1
-        var vSrcTrack = -1
-        var vMaxBuf = 2_000_000
+        var enc: MediaCodec? = null
+        var muxerStarted = false
         try {
             vExtractor.setDataSource(video.absolutePath)
+            var vTrack = -1
+            var vSrcTrack = -1
+            var vMaxBuf = 2_000_000
             for (i in 0 until vExtractor.trackCount) {
                 val f = vExtractor.getTrackFormat(i)
                 if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
@@ -259,17 +277,64 @@ object AudioMuxMedia {
             val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, CHANNELS)
             af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             af.setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
-            val aTrack = muxer.addTrack(af)
-            muxer.start()
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            enc = encoder
+            encoder.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            val info = MediaCodec.BufferInfo()
+            var pos = 0
+            var pts = 0L
+            var inputDone = false
+            var aTrack = -1
 
-            // 视频：直接流拷贝。
+            // 先让编码器吐出 INFO_OUTPUT_FORMAT_CHANGED（含设备实际需要的 csd-0），
+            // 再用这个格式 addTrack，避免部分设备音轨兼容性差（R15）。
+            var lastProgress = android.os.SystemClock.elapsedRealtime()
+            var primed = false
+            while (!primed) {
+                var progressed = false
+                if (!inputDone) {
+                    val (np, npts, ndone) = feedAacInput(encoder, mix, pos, pts)
+                    if (np != pos || ndone) progressed = true
+                    pos = np
+                    pts = npts
+                    inputDone = ndone
+                }
+                when (val o = encoder.dequeueOutputBuffer(info, TIMEOUT)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        aTrack = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                        primed = true
+                        progressed = true
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {}
+                    else -> if (o >= 0) {
+                        encoder.releaseOutputBuffer(o, false)
+                        progressed = true
+                    }
+                }
+                if (!primed) {
+                    if (!progressed && android.os.SystemClock.elapsedRealtime() - lastProgress > STALL_TIMEOUT_MS) {
+                        throw IllegalStateException("AAC 编码器初始化超时")
+                    }
+                    if (progressed) lastProgress = android.os.SystemClock.elapsedRealtime()
+                }
+            }
+
+            // 视频：直接流拷贝；按输入实际帧大小动态扩容，避免高码率大帧被截断（R16）。
             val vInfo = MediaCodec.BufferInfo()
             vExtractor.selectTrack(vSrcTrack)
-            val maxBuf = vMaxBuf
-            val vBuf = ByteBuffer.allocateDirect(maxBuf)
+            var maxBuf = vMaxBuf.coerceAtLeast(262_144)
+            var vBuf = ByteBuffer.allocateDirect(maxBuf)
             while (true) {
                 val size = vExtractor.readSampleData(vBuf, 0)
                 if (size < 0) break
+                if (size >= vBuf.capacity()) {
+                    maxBuf = maxOf(maxBuf * 2, size * 2)
+                    vBuf = ByteBuffer.allocateDirect(maxBuf)
+                    continue
+                }
                 vInfo.offset = 0
                 vInfo.size = size
                 vInfo.presentationTimeUs = vExtractor.sampleTime
@@ -279,55 +344,71 @@ object AudioMuxMedia {
             }
 
             // 音频：float PCM -> 16bit -> AAC 编码。
-            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            enc.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            enc.start()
-            val info = MediaCodec.BufferInfo()
-            var pos = 0
-            var pts = 0L
-            var inputDone = false
-            while (true) {
+            lastProgress = android.os.SystemClock.elapsedRealtime()
+            var gotEos = false
+            while (!gotEos) {
+                var progressed = false
                 if (!inputDone) {
-                    val idx = enc.dequeueInputBuffer(TIMEOUT)
-                    if (idx >= 0) {
-                        val buf = enc.getInputBuffer(idx) ?: break
-                        buf.clear()
-                        if (pos < mix.size) {
-                            val frames = min(AAC_FRAME, (mix.size - pos) / CHANNELS)
-                            buf.order(ByteOrder.LITTLE_ENDIAN)
-                            for (i in 0 until frames * CHANNELS) {
-                                buf.putShort((mix[pos + i].coerceIn(-1f, 1f) * 32767).toInt().toShort())
-                            }
-                            enc.queueInputBuffer(idx, 0, frames * CHANNELS * 2, pts, 0)
-                            pos += frames * CHANNELS
-                            pts += frames * 1_000_000L / RATE
-                        } else {
-                            enc.queueInputBuffer(idx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        }
-                    }
+                    val (np, npts, ndone) = feedAacInput(encoder, mix, pos, pts)
+                    progressed = np != pos || ndone
+                    pos = np
+                    pts = npts
+                    inputDone = ndone
                 }
-                when (val o = enc.dequeueOutputBuffer(info, TIMEOUT)) {
+                when (val o = encoder.dequeueOutputBuffer(info, TIMEOUT)) {
                     MediaCodec.INFO_TRY_AGAIN_LATER -> {}
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> progressed = true
                     else -> if (o >= 0) {
-                        val buf = enc.getOutputBuffer(o)
+                        val buf = encoder.getOutputBuffer(o)
                         if (buf != null && info.size > 0) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
                             muxer.writeSampleData(aTrack, buf, info)
                         }
                         val eof = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        enc.releaseOutputBuffer(o, false)
-                        if (eof) break
+                        encoder.releaseOutputBuffer(o, false)
+                        progressed = true
+                        if (eof) gotEos = true
                     }
                 }
+                if (!progressed && android.os.SystemClock.elapsedRealtime() - lastProgress > STALL_TIMEOUT_MS) {
+                    throw IllegalStateException("AAC 编码无进展超时")
+                }
+                if (progressed) lastProgress = android.os.SystemClock.elapsedRealtime()
             }
-            enc.stop()
-            enc.release()
+            encoder.stop()
+            enc = null
         } finally {
+            runCatching { enc?.stop() }
+            runCatching { enc?.release() }
             vExtractor.release()
-            muxer.stop()
+            if (muxerStarted) muxer.stop()
             muxer.release()
+        }
+    }
+
+    /** 往 AAC 编码器送一帧输入，返回新的 (pos, pts, inputDone)。 */
+    private fun feedAacInput(
+        enc: MediaCodec,
+        mix: FloatArray,
+        pos: Int,
+        pts: Long,
+    ): Triple<Int, Long, Boolean> {
+        val idx = enc.dequeueInputBuffer(TIMEOUT)
+        if (idx < 0) return Triple(pos, pts, false)
+        val buf = enc.getInputBuffer(idx) ?: return Triple(pos, pts, false)
+        buf.clear()
+        return if (pos < mix.size) {
+            val frames = min(AAC_FRAME, (mix.size - pos) / CHANNELS)
+            buf.order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames * CHANNELS) {
+                buf.putShort((mix[pos + i].coerceIn(-1f, 1f) * 32767).toInt().toShort())
+            }
+            enc.queueInputBuffer(idx, 0, frames * CHANNELS * 2, pts, 0)
+            Triple(pos + frames * CHANNELS, pts + frames * 1_000_000L / RATE, false)
+        } else {
+            enc.queueInputBuffer(idx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            Triple(pos, pts, true)
         }
     }
 }

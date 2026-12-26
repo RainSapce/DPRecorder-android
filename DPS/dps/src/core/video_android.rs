@@ -49,11 +49,9 @@ macro_rules! jf {
 }
 
 /// 若 Java 侧抛了异常就清掉并报告，避免 pending exception 留到下一次 JNI 调用导致 abort。
-unsafe fn take_exception(env: JNIEnv) -> Option<String> {
-    if jf!(env, ExceptionCheck).is_none() {
-        return None;
-    }
-    if jf!(env, ExceptionCheck).unwrap()(env) == 0 {
+unsafe fn take_exception(env: *mut JNIEnv) -> Option<String> {
+    let Some(check) = jf!(env, ExceptionCheck) else { return None };
+    if check(env) == 0 {
         return None;
     }
     let msg = jf!(env, ExceptionDescribe)
@@ -70,7 +68,7 @@ unsafe fn take_exception(env: JNIEnv) -> Option<String> {
 
 /// 用 UTF-16 构造 Java String：路径里的 emoji / CJK 扩展字符用 NewStringUTF 会触发
 /// ART 的 Modified UTF-8 校验失败。
-unsafe fn new_java_string(env: JNIEnv, s: &str) -> Result<jstring> {
+unsafe fn new_java_string(env: *mut JNIEnv, s: &str) -> Result<jstring> {
     let new_string = jf!(env, NewString).ok_or_else(|| anyhow!("NewString 缺失"))?;
     let units: Vec<u16> = s.encode_utf16().collect();
     let out = new_string(env, units.as_ptr(), units.len() as ndk_sys::jsize);

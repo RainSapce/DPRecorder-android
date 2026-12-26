@@ -34,6 +34,8 @@ class VideoEncoder(
 
         /** 等编码器腾出输入缓冲的上限（毫秒）。超了才丢帧 —— 丢帧会让视频比音频短。 */
         private const val FEED_TIMEOUT_MS = 3_000
+        /** 收尾等输入槽 / 等输出 EOS 的上限（毫秒）。 */
+        private const val EOS_TIMEOUT_MS = 10_000
     }
 
     private var encoder: MediaCodec? = null
@@ -41,6 +43,13 @@ class VideoEncoder(
     private var trackIndex = -1
     private var muxerStarted = false
     private var frameCount = 0L
+    private var outputFrames = 0L
+    private var droppedFrames = 0L
+    /** 连续 PTS（微秒）：丢帧时不推进，后一帧补上空缺，成片不留时间空洞（R11）。 */
+    private var nextPtsUs = 0L
+
+    /** 本次导出因编码器超时丢弃的帧数（供界面提示）。 */
+    val dropped: Long get() = droppedFrames
 
     /** configure 成功后确定的颜色格式：决定 [feedFrame] 往输入缓冲里怎么写。 */
     private var colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
@@ -172,7 +181,7 @@ class VideoEncoder(
      */
     fun feedFrame(yuv: ByteArray, frameIndex: Int): Boolean {
         val enc = encoder ?: return false
-        val ptsUs = frameIndex * 1_000_000L / fps
+        val ptsUs = nextPtsUs
 
         // dequeueInputBuffer 的参数是**微秒**，10_000 = 10ms（不是 10 秒）。
         // 用单调时钟计真实耗时，把 drainEncoder 的耗时也算进 3s 上限，避免循环计数偏差。
@@ -183,10 +192,12 @@ class VideoEncoder(
             // 抽走已经编好的帧，编码器才有空位继续吃输入。
             drainEncoder(endOfStream = false)
             if (inIdx < 0 && SystemClock.elapsedRealtime() >= deadline) {
-                Log.w(TAG, "编码器 ${FEED_TIMEOUT_MS}ms 没腾出输入缓冲，丢掉第 $frameIndex 帧")
+                droppedFrames++
+                Log.w(TAG, "编码器 ${FEED_TIMEOUT_MS}ms 没腾出输入缓冲，丢掉第 $frameIndex 帧（累计 $droppedFrames）")
                 return false
             }
         }
+        nextPtsUs += 1_000_000L / fps
 
         // **必须**按协商出来的颜色格式写：以前一律假设是 Flexible，遇到只吃半平面 / 平面的
         // 编码器（MPEG4 常见）连 configure 都过不去；就算配上了，连续灌错布局也会得到
@@ -230,13 +241,20 @@ class VideoEncoder(
         return true
     }
 
-    /** 写完所有帧后调用，刷新编码器尾部并封口。 */
+    /** 写完所有帧后调用，刷新编码器尾部并封口（循环等到真正的输出 EOS，避免截断尾帧）。 */
     fun finish() {
         val enc = encoder ?: return
-        // 送一个空 EOS 帧
-        val inIdx = enc.dequeueInputBuffer(50_000)
+        val eosDeadline = SystemClock.elapsedRealtime() + EOS_TIMEOUT_MS
+        // 送一个空 EOS 帧：一时拿不到输入槽就继续 drain 腾位置，直到超时。
+        var inIdx = -1
+        while (inIdx < 0 && SystemClock.elapsedRealtime() < eosDeadline) {
+            inIdx = enc.dequeueInputBuffer(20_000)
+            if (inIdx < 0) drainEncoder(endOfStream = false)
+        }
         if (inIdx >= 0) {
             enc.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        } else {
+            Log.w(TAG, "送 EOS 超时，编码器无可用输入缓冲")
         }
         drainEncoder(endOfStream = true)
         try {
@@ -249,7 +267,7 @@ class VideoEncoder(
         } catch (_: Exception) {}
         muxer?.release()
         muxer = null
-        Log.i(TAG, "encoder finished: $frameCount frames")
+        Log.i(TAG, "encoder finished: input=$frameCount output=$outputFrames dropped=$droppedFrames")
     }
 
     /** 出错 / 取消时释放资源，可能写出不完整文件。 */
@@ -495,8 +513,10 @@ class VideoEncoder(
     private fun drainEncoder(endOfStream: Boolean) {
         val enc = encoder ?: return
         val info = MediaCodec.BufferInfo()
+        val deadline = SystemClock.elapsedRealtime() + EOS_TIMEOUT_MS
+        var sawOutputEos = false
         while (true) {
-            val outIdx = enc.dequeueOutputBuffer(info, if (endOfStream) 50_000 else 0)
+            val outIdx = enc.dequeueOutputBuffer(info, if (endOfStream) 20_000 else 0)
             when {
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val newFormat = enc.outputFormat
@@ -505,18 +525,38 @@ class VideoEncoder(
                     muxerStarted = true
                     Log.i(TAG, "muxer started, track=$trackIndex format=$newFormat")
                 }
-                outIdx >= 0 -> {
-                    val outBuf = enc.getOutputBuffer(outIdx) ?: break
-                    if (info.size > 0 && muxerStarted) {
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        muxer!!.writeSampleData(trackIndex, outBuf, info)
+                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (!endOfStream) break
+                    // 一直排到真正收到 BUFFER_FLAG_END_OF_STREAM 或明确超时（R07）。
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        Log.w(TAG, "等待编码器输出 EOS 超时")
+                        break
                     }
-                    enc.releaseOutputBuffer(outIdx, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                 }
-                else -> break
+                outIdx >= 0 -> {
+                    val outBuf = enc.getOutputBuffer(outIdx)
+                    if (outBuf != null) {
+                        if (info.size > 0 && muxerStarted) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            muxer!!.writeSampleData(trackIndex, outBuf, info)
+                            outputFrames++
+                        }
+                        enc.releaseOutputBuffer(outIdx, false)
+                    }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                        sawOutputEos = true
+                        break
+                    }
+                }
+                else -> {
+                    // INFO_OUTPUT_BUFFERS_CHANGED 等：非 EOS 结束条件，继续排。
+                    if (!endOfStream && SystemClock.elapsedRealtime() >= deadline) break
+                }
             }
+        }
+        if (endOfStream && !sawOutputEos) {
+            Log.w(TAG, "finish 时未收到输出 EOS，尾部帧可能不完整")
         }
     }
 }

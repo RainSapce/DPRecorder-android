@@ -64,6 +64,8 @@ data class ExportTask(
     var cliJobId: String = "",
     /** CLI `--skip-existing`：按最终输出路径判重，跳过时回报 skipped（退出码 3）。 */
     var cliSkipExisting: Boolean = false,
+    /** 音轨降级警告（缺音乐 / 缺打击音 / 无声视频）。 */
+    var warning: String = "",
 )
 
 /**
@@ -384,7 +386,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             RenderService.message(context, renderTitle(task), "正在合并音频…")
             scope.launch {
                 val result = withContext(Dispatchers.IO) { finishOutput(task) }
-                completeTask(id, result.uri, result.error)
+                completeTask(id, result.uri, result.error, result.warning)
             }
             return
         }
@@ -428,6 +430,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             "finish: offset=${task.audioOffsetSec}s dur=${task.durationSec}s vol=$volume " +
                 "music=${music?.absolutePath}(${music?.length()}) sfx=${sfx?.absolutePath}(${sfx?.length()})",
         )
+        var warning = ""
         val err = AudioMux.mux(
             context = context,
             video = video,
@@ -438,10 +441,11 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             durationSec = task.durationSec,
             volume = volume,
             out = finalFile,
+            onWarning = { warning = it },
         )
         if (err != null) {
             cleanupTemp(task)
-            return OutputResult(null, err)
+            return OutputResult(null, err, warning)
         }
         // 成片与所有工具产物一样落到 /sdcard/DPRecorder/out（CLI 指定 --output 时按指定路径），
         // 再扫进媒体库供相册/文件管理器打开。
@@ -469,7 +473,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         finalFile.delete()
         video.delete()
         if (task.tempSfx.isNotBlank()) runCatching { java.io.File(task.tempSfx).delete() }
-        return OutputResult(uri, null)
+        return OutputResult(uri, null, warning)
     }
 
     /**
@@ -497,7 +501,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
     }
 
     /** 混音频结束：更新任务状态、收通知、接着跑下一条。 */
-    private fun completeTask(id: String, uri: Uri?, error: String?) {
+    private fun completeTask(id: String, uri: Uri?, error: String?, warning: String = "") {
         val i = tasks.indexOfFirst { it.id == id }
         if (i < 0) {
             deleteOutputUri(uri)
@@ -505,7 +509,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             startNext()
             return
         }
-        val task = tasks[i]
+        val task = tasks[i].copy(warning = warning)
         // 混音频期间被取消：成品扔掉，别留在相册里。
         if (task.status == ExportStatus.CANCELED) {
             deleteOutputUri(uri)
@@ -555,7 +559,8 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             else -> "「${task.chart.name}」渲染失败"
         }
         val text = when (status) {
-            ExportStatus.DONE -> "已保存到 ${DprPaths.DISPLAY_OUT}（${task.total} 帧）"
+            ExportStatus.DONE -> "已保存到 ${DprPaths.DISPLAY_OUT}（${task.total} 帧）" +
+                if (task.warning.isNotBlank()) " · 警告：${task.warning.take(120)}" else ""
             ExportStatus.CANCELED -> "已取消，未保存"
             else -> reason.take(80).ifBlank { "未知错误" }
         }
@@ -571,7 +576,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         }
     }
 
-    private data class OutputResult(val uri: Uri?, val error: String?)
+    private data class OutputResult(val uri: Uri?, val error: String?, val warning: String = "")
 
     /** 引擎装载失败时调用，避免任务一直卡在 LOADING。 */
     fun onLoadFailed(message: String) {
@@ -720,6 +725,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                 put("cliResultFile", t.cliResultFile)
                 put("cliJobId", t.cliJobId)
                 put("cliSkipExisting", t.cliSkipExisting)
+                put("warning", t.warning)
             })
         }
         prefs.edit().putString("tasks", arr.toString()).putString("lastId", lastId).apply()
@@ -778,6 +784,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                         cliResultFile = o.optString("cliResultFile"),
                         cliJobId = o.optString("cliJobId"),
                         cliSkipExisting = o.optBoolean("cliSkipExisting"),
+                        warning = o.optString("warning"),
                     ).also { restored ->
                         // 只给本次被中断的 CLI 任务回报失败；历史 FAILED 不重复写结果文件。
                         if (interrupted && restored.cliResultFile.isNotBlank()) {

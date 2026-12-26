@@ -64,6 +64,9 @@ impl ExportState {
         let worker = thread::Builder::new()
             .name("dpr-export-convert".into())
             .spawn(move || {
+                // 本线程每帧都会 attach JNI；退出时由 RAII guard detach，
+                // 避免反复导出累积线程 / ART 报 native thread exited without detaching（R08）。
+                let _detach = JniDetachGuard;
                 // NV12 输出缓冲只分配一次，整段导出复用。
                 let yuv_len = (w * h * 3 / 2) as usize;
                 let mut yuv = vec![0u8; yuv_len];
@@ -417,6 +420,22 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
 }
 
 // ─────────────────────────── JNI 回调 ───────────────────────────
+
+/// 导出转换线程退出时 detach 当前线程，配对每次 `attach_jni_env()`。
+struct JniDetachGuard;
+
+impl Drop for JniDetachGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let vm = ndk_context::android_context().vm() as *mut ndk_sys::JavaVM;
+            if !vm.is_null() {
+                if let Some(detach) = (**vm).DetachCurrentThread {
+                    detach(vm);
+                }
+            }
+        }
+    }
+}
 
 /// 一次导出的帧数据送到 Kotlin：`onExportFrame(byte[] yuv, int frame, int total)`。
 fn export_frame_to_java(yuv: &[u8], frame: u32, total: u32) {

@@ -412,6 +412,8 @@ fn deliver(json: &str) {
             b"(Ljava/lang/String;)V\0".as_ptr() as _,
         );
         if mid.is_null() {
+            ((**env).DeleteLocalRef.unwrap())(env, class);
+            clear_exception(env);
             return;
         }
         // 谱面 JSON 可能含 emoji / CJK 扩展字符（真实 UTF-8 的 4 字节序列），
@@ -426,7 +428,7 @@ fn deliver(json: &str) {
 }
 
 /// 清除 JNI 调用留下的 pending exception，避免把 Java 异常带回渲染线程导致崩溃。
-pub(crate) unsafe fn clear_exception(env: JNIEnv) {
+pub(crate) unsafe fn clear_exception(env: *mut JNIEnv) {
     if let Some(check) = (**env).ExceptionCheck {
         if check(env) != 0 {
             if let Some(clear) = (**env).ExceptionClear {
@@ -478,7 +480,7 @@ pub(crate) unsafe fn to_jstring(s: &str) -> jstring {
     to_jstring_with(miniquad::native::attach_jni_env(), s)
 }
 
-pub(crate) unsafe fn to_jstring_with(env: JNIEnv, s: &str) -> jstring {
+pub(crate) unsafe fn to_jstring_with(env: *mut JNIEnv, s: &str) -> jstring {
     if env.is_null() {
         return std::ptr::null_mut();
     }

@@ -32,6 +32,7 @@ object AudioMux {
      * @param durationSec 视频时长；音频按它裁齐，短了补静音（不能反过来把视频截断）。
      * @param volume 音乐音量（设置页「音乐音量」，和播放时听到的一致）。打击音的音量引擎
      *               已经按「音效音量」压过了，这里不再乘一次。
+     * @param onWarning 音轨降级时回调可读的中文警告，界面必须告知用户，不能静默报成功（R17）。
      * @return `null` 表示成功，否则是能显示给用户的错误文本。
      */
     fun mux(
@@ -43,13 +44,16 @@ object AudioMux {
         volume: Float,
         out: File,
         sfx: File? = null,
+        onWarning: ((String) -> Unit)? = null,
     ): String? {
         if (!video.isFile || video.length() == 0L) return "视频文件是空的"
         val musicFile = music?.takeIf { it.isFile }
         val sfxFile = sfx?.takeIf { it.isFile && it.length() > 44 }
         // 两样都没有：直接把无声视频搬过去，不要因为「没声音」让整条导出白跑。
         if (musicFile == null && sfxFile == null) {
-            Log.w(TAG, "没有可用音轨（music=${music?.absolutePath}, sfx=${sfx?.absolutePath}），输出无声视频")
+            val msg = "谱面没有可用音轨，输出为无声视频"
+            Log.w(TAG, "$msg（music=${music?.absolutePath}, sfx=${sfx?.absolutePath}）")
+            onWarning?.invoke(msg)
             return copy(video, out)
         }
         // 用 Android 原生 MediaCodec / MediaMuxer 混音（APK 里没有打包 ffmpeg 二进制，
@@ -61,18 +65,24 @@ object AudioMux {
         if (sfxFile != null) order += null to sfxFile
 
         var last = ""
-        for ((m, s) in order) {
+        for ((index, pair) in order.withIndex()) {
+            val (m, s) = pair
             val err = AudioMuxMedia.mux(video, m, s, startSec, durationSec, volume, out)
             if (err == null) {
                 Log.i(TAG, "mux ok: music=${m?.name ?: "-"} sfx=${s?.name ?: "-"}")
+                if (index > 0) {
+                    val missing = if (s == null) "打击音" else "背景音乐"
+                    onWarning?.invoke("混音降级：$missing 混入失败，成片缺少该音轨（$last）")
+                }
                 return null
             }
             last = err
             Log.e(TAG, "mux(music=${m?.name ?: "-"}, sfx=${s?.name ?: "-"}) failed: $err")
             out.delete()
         }
-        // 音频出了问题不该让整条导出失败：退回无声视频，至少画面还在。
+        // 音频出了问题不该让整条导出失败：退回无声视频，但必须明确警告（R17）。
         Log.e(TAG, "所有混音组合都失败（$last），退回无声视频")
+        onWarning?.invoke("所有音轨混入失败，成片为无声视频：$last")
         return copy(video, out)
     }
 
