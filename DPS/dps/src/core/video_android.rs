@@ -15,7 +15,7 @@ use super::video::VideoSource;
 use anyhow::{anyhow, Result};
 use ndk_sys::{jbyte, jbyteArray, jclass, jmethodID, jobject, jstring, jvalue, JNIEnv};
 use std::{
-    ffi::{c_void, CString},
+    ffi::c_void,
     sync::atomic::{AtomicPtr, Ordering},
 };
 
@@ -48,6 +48,41 @@ macro_rules! jf {
     };
 }
 
+/// 若 Java 侧抛了异常就清掉并报告，避免 pending exception 留到下一次 JNI 调用导致 abort。
+unsafe fn take_exception(env: JNIEnv) -> Option<String> {
+    if jf!(env, ExceptionCheck).is_none() {
+        return None;
+    }
+    if jf!(env, ExceptionCheck).unwrap()(env) == 0 {
+        return None;
+    }
+    let msg = jf!(env, ExceptionDescribe)
+        .map(|describe| {
+            describe(env);
+            "Java 侧抛出异常（已记录到 logcat）".to_string()
+        })
+        .unwrap_or_else(|| "Java 侧抛出异常".to_string());
+    if let Some(clear) = jf!(env, ExceptionClear) {
+        clear(env);
+    }
+    Some(msg)
+}
+
+/// 用 UTF-16 构造 Java String：路径里的 emoji / CJK 扩展字符用 NewStringUTF 会触发
+/// ART 的 Modified UTF-8 校验失败。
+unsafe fn new_java_string(env: JNIEnv, s: &str) -> Result<jstring> {
+    let new_string = jf!(env, NewString).ok_or_else(|| anyhow!("NewString 缺失"))?;
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let out = new_string(env, units.as_ptr(), units.len() as ndk_sys::jsize);
+    if let Some(msg) = take_exception(env) {
+        return Err(anyhow!("构造 Java 字符串失败：{msg}"));
+    }
+    if out.is_null() {
+        return Err(anyhow!("构造 Java 字符串失败：内存不足"));
+    }
+    Ok(out)
+}
+
 pub struct AndroidVideo {
     jobj: jobject,
     next_frame: jmethodID,
@@ -72,52 +107,84 @@ impl AndroidVideo {
             let cls = class()?;
 
             let get_method = jf!(env, GetMethodID).ok_or_else(|| anyhow!("GetMethodID 缺失"))?;
-            let new_string = jf!(env, NewStringUTF).ok_or_else(|| anyhow!("NewStringUTF 缺失"))?;
             let new_object = jf!(env, NewObjectA).ok_or_else(|| anyhow!("NewObjectA 缺失"))?;
             let call_int = jf!(env, CallIntMethodA).ok_or_else(|| anyhow!("CallIntMethodA 缺失"))?;
             let call_long = jf!(env, CallLongMethodA).ok_or_else(|| anyhow!("CallLongMethodA 缺失"))?;
+            let call_void = jf!(env, CallVoidMethodA).ok_or_else(|| anyhow!("CallVoidMethodA 缺失"))?;
             let delete_local = jf!(env, DeleteLocalRef).ok_or_else(|| anyhow!("DeleteLocalRef 缺失"))?;
-
-            let ctor = get_method(env, cls, b"<init>\0".as_ptr() as _, b"(Ljava/lang/String;)V\0".as_ptr() as _);
-            if ctor.is_null() {
-                return Err(anyhow!("VideoDecoder 没有 (String) 构造器"));
-            }
-
-            let cpath = CString::new(path)?;
-            let jpath = new_string(env, cpath.as_ptr()) as jstring;
-            let mut args: [jvalue; 1] = std::mem::zeroed();
-            args[0].l = jpath as jobject;
-            let obj = new_object(env, cls, ctor, args.as_ptr()) as jobject;
-            delete_local(env, jpath as jobject);
-            if obj.is_null() {
-                return Err(anyhow!("创建 VideoDecoder 失败：{path}"));
-            }
-
             let mid = |name: &[u8], sig: &[u8]| -> jmethodID { get_method(env, cls, name.as_ptr() as _, sig.as_ptr() as _) };
+
+            // 所有 methodID 先验证，缺失时不进 JNI 调用（否则会 abort）。
+            let ctor = mid(b"<init>\0", b"(Ljava/lang/String;)V\0");
             let get_width = mid(b"getWidth\0", b"()I\0");
             let get_height = mid(b"getHeight\0", b"()I\0");
             let get_duration = mid(b"getDurationUs\0", b"()J\0");
             let next_frame = mid(b"nextFrame\0", b"(J)[B\0");
             let close = mid(b"close\0", b"()V\0");
             let get_last_pts = mid(b"getLastPts\0", b"()J\0");
+            for (name, id) in [
+                ("<init>", ctor),
+                ("getWidth", get_width),
+                ("getHeight", get_height),
+                ("getDurationUs", get_duration),
+                ("nextFrame", next_frame),
+                ("close", close),
+                ("getLastPts", get_last_pts),
+            ] {
+                if id.is_null() {
+                    return Err(anyhow!("VideoDecoder 缺少方法 {name}，无法解码背景视频：{path}"));
+                }
+            }
+            if let Some(msg) = take_exception(env) {
+                return Err(anyhow!("查找 VideoDecoder 方法失败：{msg}"));
+            }
+
+            let jpath = new_java_string(env, path)?;
+            let mut args: [jvalue; 1] = std::mem::zeroed();
+            args[0].l = jpath as jobject;
+            let obj = new_object(env, cls, ctor, args.as_ptr()) as jobject;
+            delete_local(env, jpath as jobject);
+            let exc = take_exception(env);
+            if obj.is_null() {
+                return Err(anyhow!("创建 VideoDecoder 失败：{path}；{}", exc.unwrap_or_else(|| "不支持或文件损坏".into())));
+            }
+            if let Some(msg) = exc {
+                let empty: [jvalue; 0] = [];
+                call_void(env, obj, close, empty.as_ptr());
+                delete_local(env, obj);
+                take_exception(env);
+                return Err(anyhow!("创建 VideoDecoder 失败：{msg}"));
+            }
 
             let no_args: [jvalue; 0] = [];
             let width = call_int(env, obj, get_width, no_args.as_ptr()) as u32;
             let height = call_int(env, obj, get_height, no_args.as_ptr()) as u32;
             let duration_us = call_long(env, obj, get_duration, no_args.as_ptr());
-
-            if width == 0 || height == 0 || next_frame.is_null() || next_frame as usize == 0 {
-                if let Some(call_void) = jf!(env, CallVoidMethodA) {
-                    let empty: [jvalue; 0] = [];
-                    call_void(env, obj, close, empty.as_ptr());
-                }
+            if let Some(msg) = take_exception(env) {
+                call_void(env, obj, close, no_args.as_ptr());
                 delete_local(env, obj);
-                return Err(anyhow!("视频尺寸为 0 或 nextFrame 缺失：{path}"));
+                take_exception(env);
+                return Err(anyhow!("读取视频尺寸失败：{msg}"));
+            }
+
+            if width == 0 || height == 0 {
+                call_void(env, obj, close, no_args.as_ptr());
+                take_exception(env);
+                delete_local(env, obj);
+                return Err(anyhow!("视频尺寸为 0：{path}"));
             }
 
             // 之后一直要用，转成全局引用。
             let global = jf!(env, NewGlobalRef).ok_or_else(|| anyhow!("NewGlobalRef 缺失"))?(env, obj);
             delete_local(env, obj);
+            if let Some(msg) = take_exception(env) {
+                if !global.is_null() {
+                    if let Some(delete) = jf!(env, DeleteGlobalRef) {
+                        delete(env, global);
+                    }
+                }
+                return Err(anyhow!("缓存视频对象失败：{msg}"));
+            }
 
             Ok(Self {
                 jobj: global,
@@ -162,6 +229,13 @@ impl VideoSource for AndroidVideo {
             let mut args: [jvalue; 1] = std::mem::zeroed();
             args[0].j = ts_us;
             let arr = call_obj(env, self.jobj, self.next_frame, args.as_ptr()) as jbyteArray;
+            if let Some(msg) = take_exception(env) {
+                tracing::warn!("背景视频取帧失败：{msg}");
+                if !arr.is_null() {
+                    delete_local(env, arr as jobject);
+                }
+                return;
+            }
             if arr.is_null() {
                 return;
             }
@@ -176,6 +250,12 @@ impl VideoSource for AndroidVideo {
                     let data = std::slice::from_raw_parts(ptr as *const u8, ylen + 2 * uvlen);
                     let no_args: [jvalue; 0] = [];
                     let pts = call_long(env, self.jobj, self.get_last_pts, no_args.as_ptr());
+                    if let Some(msg) = take_exception(env) {
+                        tracing::warn!("背景视频读取时间戳失败：{msg}");
+                        release_elems(env, arr, ptr, ndk_sys::JNI_ABORT as i32);
+                        delete_local(env, arr as jobject);
+                        return;
+                    }
                     cb(
                         &data[..ylen],
                         &data[ylen..ylen + uvlen],
@@ -201,6 +281,7 @@ impl Drop for AndroidVideo {
             if let Some(call_void) = jf!(env, CallVoidMethodA) {
                 let empty: [jvalue; 0] = [];
                 call_void(env, self.jobj, self.close, empty.as_ptr());
+                take_exception(env);
             }
             if let Some(delete) = jf!(env, DeleteGlobalRef) {
                 delete(env, self.jobj);

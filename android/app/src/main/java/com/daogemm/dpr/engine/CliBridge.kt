@@ -54,14 +54,34 @@ object CliBridge {
 
     fun token(context: Context): String = ensureToken(context)
 
-    /** 原子写结果 JSON，避免 shell 侧读到半截内容。 */
+    /**
+     * 校验结果文件必须落在 `/sdcard/DPRecorder/out/.dpr-cli/` 内、且是简单 JSON 文件名。
+     * 广播是 exported 的，绝不能按外部传入的任意路径写文件（R02）。
+     */
+    fun safeResultFile(raw: String): File? {
+        if (raw.isBlank() || raw.length > 256 || raw.indexOf('\u0000') >= 0) return null
+        val name = File(raw).name
+        if (!Regex("""[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.json""").matches(name)) return null
+        val parent = File(raw).absoluteFile.parentFile ?: return null
+        val base = runCatching { cliDir.canonicalFile }.getOrNull() ?: return null
+        val resolved = runCatching { parent.canonicalFile }.getOrNull() ?: return null
+        if (resolved != base) return null
+        return File(base, name)
+    }
+
+    private val cliDir: File get() = File(DprPaths.outDir, ".dpr-cli")
+
+    /** 原子写结果 JSON，避免 shell 侧读到半截内容；路径先经 [safeResultFile] 白名单校验。 */
     fun writeResult(
         resultFile: String, jobId: String, status: String,
         chart: String, output: String, error: String,
     ) {
-        if (resultFile.isBlank()) return
+        val target = safeResultFile(resultFile)
+        if (target == null) {
+            Log.e(TAG, "拒绝写 CLI 结果：非法路径 $resultFile")
+            return
+        }
         runCatching {
-            val target = File(resultFile)
             target.parentFile?.mkdirs()
             val json = JSONObject().apply {
                 put("jobId", jobId)
@@ -81,27 +101,31 @@ object CliBridge {
 
     /** 广播接收后放到后台线程处理，避免 onReceive 超时 ANR。 */
     fun handle(app: Context, intent: Intent) {
-        val resultFile = intent.getStringExtra("resultFile").orEmpty()
+        val rawResultFile = intent.getStringExtra("resultFile").orEmpty()
         val jobId = intent.getStringExtra("jobId").orEmpty()
+        // token 校验通过前绝不按广播输入写任何文件（R02）。
         fun reject(message: String) {
             Log.e(TAG, "CLI 拒绝：$message")
-            writeResult(resultFile, jobId, "error", "", "", message)
+            writeResult(rawResultFile, jobId, "error", "", "", message)
         }
-        if (resultFile.isBlank()) {
-            Log.e(TAG, "CLI 请求缺少 resultFile")
+        val resultFile = safeResultFile(rawResultFile)?.absolutePath
+        if (resultFile == null) {
+            Log.e(TAG, "CLI 请求缺少或非法 resultFile：$rawResultFile")
             return
         }
         if (intent.getStringExtra("token").orEmpty() != token(app)) {
-            reject("CLI token 无效，请重新打开 DPRecorder 并确认使用当前版本的 cli/dpr 脚本")
+            Log.e(TAG, "CLI token 无效，拒绝请求且不写结果文件")
             return
         }
 
         // 静态注册的 Receiver 可能把应用从冷启动拉起：等 MainActivity 把 JNI 与导出队列准备好。
+        // Android 10+ 后台 Activity 启动限制 / 厂商「后台弹出界面」会静默拒绝，这里明确提示。
         var activity = MainActivity.instance
+        var launchError: String? = null
         if (activity == null) {
             runCatching {
                 app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+            }.onFailure { launchError = it.message }
             val deadline = System.currentTimeMillis() + 30_000
             while (activity == null && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200)
@@ -109,7 +133,8 @@ object CliBridge {
             }
         }
         val main = activity ?: run {
-            reject("应用启动超时，请手动打开 DPRecorder 后重试")
+            val hint = if (launchError != null) "（$launchError）" else ""
+            reject("无法从后台启动界面$hint：请先手动打开一次 DPRecorder，再重试本命令")
             return
         }
         if (!StorageGate(app) { _, _ -> }.hasAccess()) {
@@ -125,10 +150,6 @@ object CliBridge {
         }
         val output = intent.getStringExtra("output").orEmpty()
         val skipExisting = intent.getBooleanExtra("skipExisting", false)
-        if (skipExisting && output.isNotBlank() && !output.endsWith('/') && File(output).isFile) {
-            writeResult(resultFile, jobId, "skipped", file.name, output, "")
-            return
-        }
 
         val entry = try {
             val repo = ChartRepository(app)
@@ -194,6 +215,7 @@ object CliBridge {
                     cliConfigOverride = override.toString().takeIf { override.length() > 2 }.orEmpty(),
                     cliResultFile = resultFile,
                     cliJobId = jobId,
+                    cliSkipExisting = skipExisting,
                 )
                 main.exportQueue.enqueueTask(task)
                 Log.i(TAG, "CLI 入队：$jobId ${entry.path} -> ${spec.width}x${spec.height}@${spec.fps}")

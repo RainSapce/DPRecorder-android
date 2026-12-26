@@ -335,11 +335,9 @@ class DraftRepository(private val baseDir: File) {
     fun list(): List<Pair<EditorDraft, File>> {
         val dirs = draftsDir.listFiles()?.filter { it.isDirectory } ?: return emptyList()
         return dirs.mapNotNull { dir ->
-            val file = File(dir, DRAFT_FILE)
-            if (!file.isFile) return@mapNotNull null
+            if (!File(dir, DRAFT_FILE).isFile && !File(dir, "$DRAFT_FILE.bak").isFile) return@mapNotNull null
             runCatching {
-                val draft = EditorDraft.from(JSONObject(file.readText())).copy(dir = dir.absolutePath)
-                draft to dir
+                readDraft(dir)?.let { it to dir }
             }.getOrNull()
         }.sortedByDescending { (draft, _) -> draft.updated }
     }
@@ -362,17 +360,34 @@ class DraftRepository(private val baseDir: File) {
     fun save(draft: EditorDraft): EditorDraft {
         val dir = File(draftsDir, draft.id).apply { mkdirs() }
         val saved = draft.copy(updated = System.currentTimeMillis(), dir = dir.absolutePath)
-        File(dir, DRAFT_FILE).writeText(saved.toJson().toString(2))
+        val target = File(dir, DRAFT_FILE)
+        val tmp = File(dir, "$DRAFT_FILE.tmp")
+        val backup = File(dir, "$DRAFT_FILE.bak")
+        tmp.writeText(saved.toJson().toString(2))
+        // 原子替换：先留一份上一版备份，写失败时还能回退，不会留下半截 JSON（R30）。
+        if (target.isFile) {
+            backup.delete()
+            target.renameTo(backup)
+        }
+        if (!tmp.renameTo(target)) {
+            if (backup.isFile) backup.renameTo(target)
+            tmp.delete()
+            error("保存草稿失败：${dir.name}")
+        }
         return saved
     }
 
-    fun load(id: String): EditorDraft? {
-        val dir = File(draftsDir, id)
-        val file = File(dir, DRAFT_FILE)
-        if (!file.isFile) return null
-        return runCatching {
-            EditorDraft.from(JSONObject(file.readText())).copy(dir = dir.absolutePath)
-        }.getOrNull()
+    fun load(id: String): EditorDraft? = runCatching { readDraft(File(draftsDir, id)) }.getOrNull()
+
+    private fun readDraft(dir: File): EditorDraft? {
+        val candidates = listOf(File(dir, DRAFT_FILE), File(dir, "$DRAFT_FILE.bak"))
+        for (file in candidates) {
+            if (!file.isFile) continue
+            runCatching {
+                return EditorDraft.from(JSONObject(file.readText())).copy(dir = dir.absolutePath)
+            }
+        }
+        return null
     }
 
     fun delete(id: String): Boolean = File(draftsDir, id).deleteRecursively()

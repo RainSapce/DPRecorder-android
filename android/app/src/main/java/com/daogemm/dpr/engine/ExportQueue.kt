@@ -62,6 +62,8 @@ data class ExportTask(
     var cliResultFile: String = "",
     /** CLI jobId，原样回写到结果 JSON。 */
     var cliJobId: String = "",
+    /** CLI `--skip-existing`：按最终输出路径判重，跳过时回报 skipped（退出码 3）。 */
+    var cliSkipExisting: Boolean = false,
 )
 
 /**
@@ -160,12 +162,39 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
 
     /** 命令行入口：入队一条已构造好的任务（与界面导出共用同一条串行管线）。 */
     fun enqueueTask(task: ExportTask) {
+        // --skip-existing：用与 resolveCliOutput 相同的最终落点判断，覆盖默认输出与目录输出。
+        if (task.cliSkipExisting && cliOutputExists(task)) {
+            reportCli(task.copy(outputUri = cliExpectedOutputUri(task)), "skipped", "")
+            return
+        }
         tasks.add(task)
         lastId = task.id
         epoch += 1
         save()
         startNext()
     }
+
+    /** 与 resolveCliOutput 一致的预期落点；默认输出时取 DprPaths.uniqueFile 会生成的那个名字。 */
+    private fun cliExpectedOutput(task: ExportTask): java.io.File {
+        val raw = task.cliOutputPath.trim()
+        if (raw.isEmpty()) return DprPaths.uniqueFile(formatFileName(task), "mp4")
+        val target = java.io.File(raw)
+        if (raw.endsWith('/') || target.isDirectory) {
+            val stem = DprPaths.safeName(formatFileName(task).substringBeforeLast('.'))
+            var candidate = java.io.File(target, "$stem.mp4")
+            if (!task.cliSkipExisting) {
+                var i = 1
+                while (candidate.exists()) candidate = java.io.File(target, "${stem}_${i++}.mp4")
+            }
+            return candidate
+        }
+        return target
+    }
+
+    private fun cliExpectedOutputUri(task: ExportTask): String =
+        DprPaths.displayPath(cliExpectedOutput(task))
+
+    private fun cliOutputExists(task: ExportTask): Boolean = cliExpectedOutput(task).isFile
 
     fun cancelActive() {
         when {
@@ -455,8 +484,10 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             if (!target.canWrite()) error("输出目录 ${target.absolutePath} 不可写")
             val stem = DprPaths.safeName(formatFileName(task).substringBeforeLast('.'))
             var candidate = java.io.File(target, "$stem.mp4")
-            var i = 1
-            while (candidate.exists()) candidate = java.io.File(target, "${stem}_${i++}.mp4")
+            if (!task.cliSkipExisting) {
+                var i = 1
+                while (candidate.exists()) candidate = java.io.File(target, "${stem}_${i++}.mp4")
+            }
             return candidate
         }
         val parent = target.parentFile ?: error("输出路径必须是绝对路径：$raw")
@@ -688,6 +719,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                 put("cliConfigOverride", t.cliConfigOverride)
                 put("cliResultFile", t.cliResultFile)
                 put("cliJobId", t.cliJobId)
+                put("cliSkipExisting", t.cliSkipExisting)
             })
         }
         prefs.edit().putString("tasks", arr.toString()).putString("lastId", lastId).apply()
@@ -702,7 +734,8 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                 // 重启后未完成的条目一律标为失败，不能假设引擎还在跑。
                 val status = runCatching { ExportStatus.valueOf(o.optString("status")) }
                     .getOrDefault(ExportStatus.FAILED)
-                val normalized = if (status == ExportStatus.QUEUED || status == ExportStatus.LOADING || status == ExportStatus.RUNNING) {
+                val interrupted = status == ExportStatus.QUEUED || status == ExportStatus.LOADING || status == ExportStatus.RUNNING
+                val normalized = if (interrupted) {
                     val partial = o.optString("outputUri")
                     deleteOutputUri(partial)
                     // 编码器的临时文件也别留着（重启时视频必然是废的）
@@ -744,9 +777,10 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                         cliConfigOverride = o.optString("cliConfigOverride"),
                         cliResultFile = o.optString("cliResultFile"),
                         cliJobId = o.optString("cliJobId"),
+                        cliSkipExisting = o.optBoolean("cliSkipExisting"),
                     ).also { restored ->
-                        // 进程重启后未完成的 CLI 任务必须立即回报失败，否则 shell 侧会一直轮询到超时。
-                        if (normalized == ExportStatus.FAILED && restored.cliResultFile.isNotBlank()) {
+                        // 只给本次被中断的 CLI 任务回报失败；历史 FAILED 不重复写结果文件。
+                        if (interrupted && restored.cliResultFile.isNotBlank()) {
                             CliBridge.writeResult(
                                 restored.cliResultFile, restored.cliJobId, "error",
                                 restored.chart.name, "", restored.error.ifBlank { "应用重启，任务中断" },

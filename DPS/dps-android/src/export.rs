@@ -10,7 +10,7 @@
 //!
 //! 坐标系：glReadPixels 的原点在左下角，视频要左上角 → 逐行翻转在转换里顺手做掉。
 
-use std::ffi::CString;
+use crate::to_jstring_with;
 use std::os::raw::c_void;
 use std::sync::mpsc;
 use std::thread;
@@ -481,8 +481,7 @@ pub fn export_done_to_java(reason: &str) {
             ((**env).DeleteLocalRef.unwrap())(env, class);
             return;
         }
-        let Ok(cstr) = CString::new(reason) else { return };
-        let s = ((**env).NewStringUTF.unwrap())(env, cstr.as_ptr());
+        let s = to_jstring_with(env, reason);
         ((**env).CallVoidMethod.unwrap())(env, ctx as jobject, mid, s);
         ((**env).DeleteLocalRef.unwrap())(env, s as jobject);
         ((**env).DeleteLocalRef.unwrap())(env, class);

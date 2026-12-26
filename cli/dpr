@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# DPRecorder Android CLI（无需 root / Magisk，adb shell、Termux、root shell 均可直接运行）
+# DPRecorder Android CLI（无需 root / Magisk；依赖 `am broadcast`，需 adb shell / root 权限运行）
 #
 # 对齐桌面端 DPRecorder 的命令行渲染入口，但复用已安装应用的导出队列：
 #   dpr --render --input <谱面> [选项]
@@ -69,8 +69,13 @@ usage() {
 EOF
 }
 
+# 优先用 jq，缺失时用支持 \" 转义的 sed 兜底（Android 自带 toybox 无 jq）。
 json_field() {
-  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$2" | head -n 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '."'"$1"'" // empty' "$2"
+  else
+    sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\(\([^"\\]\|\\.\)*\)".*/\1/p' "$2" | head -n 1
+  fi
 }
 
 is_number() {
@@ -92,7 +97,7 @@ is_chart_ext() {
 # 先发无需启动 Activity 的 ping 广播（Termux 等受限后台启动场景也能用），
 # 拿不到再回退 am start。token 由应用自身生成，不要求 root 或 Magisk。
 ensure_app() {
-  am broadcast -a "$ACTION_PING" -p "$PKG" >/dev/null 2>&1 || true
+  PING_ERR=$(am broadcast -a "$ACTION_PING" -p "$PKG" 2>&1) || true
   i=0
   while [ ! -s "$TOKEN_FILE" ]; do
     i=$((i + 1))
@@ -100,7 +105,7 @@ ensure_app() {
     sleep 1
   done
   if [ ! -s "$TOKEN_FILE" ]; then
-    am start -n "$ACT" >/dev/null 2>&1 || true
+    START_ERR=$(am start -n "$ACT" 2>&1) || true
     i=0
     while [ ! -s "$TOKEN_FILE" ]; do
       i=$((i + 1))
@@ -109,7 +114,10 @@ ensure_app() {
     done
   fi
   if [ ! -s "$TOKEN_FILE" ]; then
-    log "错误：无法连接 DPRecorder（没有生成 CLI token）。请先打开应用并授予「所有文件访问权限」。"
+    log "错误：无法连接 DPRecorder（没有生成 CLI token）。本脚本需要 adb shell / root 权限发送广播；普通 Termux 用户无此权限。"
+    [ -n "$PING_ERR" ] && log "  am broadcast: $PING_ERR"
+    [ -n "${START_ERR:-}" ] && log "  am start: $START_ERR"
+    log "  请先打开应用并授予「所有文件访问权限」，再确认使用 adb shell / root 执行。"
     return 1
   fi
   TOKEN=$(tr -d '\r\n ' < "$TOKEN_FILE")
@@ -344,7 +352,11 @@ fi
 
 # --watch：记下「路径 + mtime」，只渲新增或改动过的谱面。
 [ -f "$SEEN_FILE" ] || : > "$SEEN_FILE"
-log "[监视] 等待新谱面：${G_SKIP:+--skip-existing }$TARGET"
+if [ "$G_SKIP" = 1 ]; then
+  log "[监视] 等待新谱面：--skip-existing $TARGET"
+else
+  log "[监视] 等待新谱面：$TARGET"
+fi
 while :; do
   while IFS= read -r chart; do
     mtime=$(stat -c %Y "$chart" 2>/dev/null || echo 0)

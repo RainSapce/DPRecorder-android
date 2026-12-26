@@ -1,7 +1,6 @@
 package com.daogemm.dpr.editor
 
 import java.io.File
-import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -19,20 +18,24 @@ import java.util.zip.ZipOutputStream
  */
 object EditorExport {
 
+    /** info.txt 是逐行 `Key: Value`，换行会注入额外字段并破坏解析，统一压成单行（R33）。 */
+    private fun singleLine(s: String): String = s.replace(Regex("""[\r\n\u0000-\u001f]"""), " ").trim()
+
     /** 生成 `info.txt` 的内容（字段顺序与桌面端一致，引擎按行读）。 */
     fun infoText(draft: EditorDraft, chartName: String?, musicName: String?, coverName: String?): String {
         val info = StringBuilder("#\n")
-        info.append("Name: ").append(draft.info.name.trim()).append('\n')
+        info.append("Name: ").append(singleLine(draft.info.name)).append('\n')
         listOf(
-            "Level" to draft.info.difficulty.trim(),
-            "Charter" to draft.info.charter.trim(),
-            "Composer" to draft.info.composer.trim(),
+            "Level" to draft.info.difficulty,
+            "Charter" to draft.info.charter,
+            "Composer" to draft.info.composer,
         ).forEach { (key, value) ->
-            if (value.isNotEmpty()) info.append(key).append(": ").append(value).append('\n')
+            val clean = singleLine(value)
+            if (clean.isNotEmpty()) info.append(key).append(": ").append(clean).append('\n')
         }
-        info.append("Chart: ").append(chartName ?: FALLBACK_CHART).append('\n')
-        info.append("Music: ").append(musicName ?: "").append('\n')
-        if (coverName != null) info.append("Image: ").append(coverName).append('\n')
+        info.append("Chart: ").append(singleLine(chartName ?: FALLBACK_CHART)).append('\n')
+        info.append("Music: ").append(singleLine(musicName ?: "")).append('\n')
+        if (coverName != null) info.append("Image: ").append(singleLine(coverName)).append('\n')
         return info.toString()
     }
 
@@ -53,33 +56,37 @@ object EditorExport {
         outDir.mkdirs()
         val target = uniqueFile(outDir, sanitizeFileName(title) + ".pez")
 
-        // 先收集谱面包条目：名字相对包根 → 来源（文件 / 已解压的内存）
+        // 先收集谱面包条目：名字相对包根 → 来源（文件 / 原 zip 条目流式读取，不整包驻留内存）。
         val entries = LinkedHashMap<String, EntrySource>()
+        var sourceZip: ZipFile? = null
+        fun addEntry(name: String, source: EntrySource) {
+            check(safeEntryName(name)) { "谱面包内存在非法条目名：$name" }
+            entries[name] = source
+        }
         val chart = draft.chart
         var chartName: String? = null
 
+        try {
         if (chart != null) {
             val chartFile = File(chart.path)
             when {
                 chartFile.isDirectory -> {
                     chartFile.walkTopDown().filter { it.isFile }.forEach { file ->
                         val name = file.relativeTo(chartFile).invariantSeparatorsPath
-                        entries[name] = EntrySource.FromFile(file)
+                        addEntry(name, EntrySource.FromFile(file))
                     }
                 }
                 chartFile.isFile && isArchive(chartFile.name) -> {
-                    runCatching {
-                        ZipFile(chartFile).use { zip ->
-                            zip.entries().asSequence().filterNot { it.isDirectory }.forEach { entry ->
-                                entries[entry.name.replace('\\', '/')] =
-                                    EntrySource.FromBytes(zip.getInputStream(entry).use(InputStream::readBytes))
-                            }
-                        }
-                    }.onFailure { error("读谱面包失败：${chartFile.name}（${it.message}）") }
+                    val zip = runCatching { ZipFile(chartFile) }
+                        .getOrElse { error("读谱面包失败：${chartFile.name}（${it.message}）") }
+                    sourceZip = zip
+                    zip.entries().asSequence().filterNot { it.isDirectory }.forEach { entry ->
+                        addEntry(entry.name.replace('\\', '/'), EntrySource.FromZip(zip, entry))
+                    }
                 }
                 chartFile.isFile -> {
                     // 散装谱面（单个 json / pec）：条目名就是文件名
-                    entries[chartFile.name] = EntrySource.FromFile(chartFile)
+                    addEntry(chartFile.name, EntrySource.FromFile(chartFile))
                 }
             }
         }
@@ -89,25 +96,25 @@ object EditorExport {
         chartName = entries.keys.firstOrNull { wanted.isNotEmpty() && (it == wanted || it.endsWith("/$wanted")) }
             ?: entries.keys.firstOrNull { isChartName(it) }
         if (chartName == null) {
-            entries[FALLBACK_CHART] = EntrySource.FromBytes(EMPTY_CHART.toByteArray())
+            addEntry(FALLBACK_CHART, EntrySource.FromBytes(EMPTY_CHART.toByteArray()))
             chartName = FALLBACK_CHART
         }
 
         // 音乐、曲绘铺在包根
-        entries[musicName] = EntrySource.FromFile(musicFile)
+        addEntry(musicName, EntrySource.FromFile(musicFile))
         var coverName: String? = null
         draft.cover?.let { cover ->
             val coverFile = File(cover.path)
             if (coverFile.isFile) {
                 coverName = coverFile.name
-                entries[coverFile.name] = EntrySource.FromFile(coverFile)
+                addEntry(coverFile.name, EntrySource.FromFile(coverFile))
             }
         }
 
         // info.txt 最后写，同名条目直接盖掉
-        entries["info.txt"] = EntrySource.FromBytes(
+        addEntry("info.txt", EntrySource.FromBytes(
             infoText(draft, chartName, musicName, coverName).toByteArray(),
-        )
+        ))
 
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
             // 谱面包自带的 info.txt 要在写入时跳过（已经被我们这份替换）
@@ -115,6 +122,7 @@ object EditorExport {
                 zip.putNextEntry(ZipEntry(name).apply { time = 0L })
                 when (source) {
                     is EntrySource.FromFile -> source.file.inputStream().use { it.copyTo(zip) }
+                    is EntrySource.FromZip -> source.zip.getInputStream(source.entry).use { it.copyTo(zip) }
                     is EntrySource.FromBytes -> zip.write(source.bytes)
                 }
                 zip.closeEntry()
@@ -122,10 +130,20 @@ object EditorExport {
         }
         check(target.length() > 0) { "写出来的谱面包是空的" }
         return target
+        } finally {
+            sourceZip?.close()
+        }
+    }
+
+    /** 导出侧二次校验条目名，防止其他来源的草稿包埋 .. 或绝对路径（R19）。 */
+    private fun safeEntryName(name: String): Boolean {
+        if (name.isBlank() || name.length > 512 || name.contains('\u0000') || name.startsWith('/') || name.contains('\\')) return false
+        return name.split('/').all { part -> part.isNotEmpty() && part != "." && part != ".." && !part.contains(':') }
     }
 
     private sealed interface EntrySource {
         class FromFile(val file: File) : EntrySource
+        class FromZip(val zip: ZipFile, val entry: ZipEntry) : EntrySource
         class FromBytes(val bytes: ByteArray) : EntrySource
     }
 

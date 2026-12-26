@@ -35,6 +35,10 @@ object EditorImport {
     private val AUDIO = setOf("mp3", "ogg", "wav", "flac", "m4a", "aac")
     private val IMAGE = setOf("png", "jpg", "jpeg", "webp", "bmp")
     private val CHART = setOf("json", "pec", "yml", "yaml")
+    private const val MAX_ZIP_ENTRIES = 2048
+    private const val MAX_ENTRY_BYTES = 512L * 1024 * 1024
+    private const val MAX_TOTAL_BYTES = 1024L * 1024 * 1024
+    private const val MAX_COMPRESS_RATIO = 500
 
     /** 能直接当谱面用的散装文件：`yml` 是资源包的信息文件，不在其中。 */
     private val DIRECT_CHART = setOf("json", "pec")
@@ -61,38 +65,53 @@ object EditorImport {
         val target = uniqueDir(mediaDir, base)
         if (!target.mkdirs()) throw IllegalArgumentException("无法创建目录 ${target.name}")
 
-        var wrote = 0
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input.buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    // 防目录穿越：包里的 ../ 不许写到草稿目录外面
-                    if (!name.contains("..") && !entry.isDirectory) {
-                        val out = File(target, name)
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zip.copyTo(it) }
-                        wrote++
+        try {
+            var wrote = 0
+            var totalBytes = 0L
+            val prefix = target.canonicalPath + File.separator
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ZipInputStream(input.buffered()).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        // 防目录穿越与 ZIP 炸弹（条目数 / 单条目 / 总量 / 压缩比）。
+                        if (!entry.isDirectory && safeZipEntry(name)) {
+                            if (entry.size > MAX_ENTRY_BYTES) throw IllegalArgumentException("压缩包内单个文件过大：${entry.name}")
+                            if (entry.size > 0 && entry.compressedSize > 0 && entry.size > 1024 * 1024 &&
+                                entry.size.toDouble() / entry.compressedSize > MAX_COMPRESS_RATIO
+                            ) {
+                                throw IllegalArgumentException("压缩包压缩比异常：${entry.name}，疑似压缩炸弹")
+                            }
+                            wrote++
+                            if (wrote > MAX_ZIP_ENTRIES) throw IllegalArgumentException("压缩包条目过多（上限 $MAX_ZIP_ENTRIES 个）")
+                            val out = File(target, name)
+                            if (!out.canonicalPath.startsWith(prefix)) throw IllegalArgumentException("压缩包包含越界路径：$name")
+                            out.parentFile?.mkdirs()
+                            val buf = ByteArray(64 * 1024)
+                            var written = 0L
+                            val limit = minOf(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - totalBytes)
+                            out.outputStream().buffered().use { sink ->
+                                while (true) {
+                                    val n = zip.read(buf)
+                                    if (n < 0) break
+                                    written += n
+                                    if (written > limit) throw IllegalArgumentException("压缩包解压体积超出上限（上限 ${MAX_TOTAL_BYTES / 1024 / 1024} MiB），疑似压缩炸弹")
+                                    sink.write(buf, 0, n)
+                                }
+                            }
+                            totalBytes += written
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
                     }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
                 }
-            }
-        } ?: throw IllegalArgumentException("读不到选中的文件")
+            } ?: throw IllegalArgumentException("读不到选中的文件")
 
-        if (wrote == 0) {
-            target.deleteRecursively()
-            throw IllegalArgumentException("这个包里是空的")
-        }
-        flattenIfNested(target)
+            if (wrote == 0) throw IllegalArgumentException("这个包里是空的")
+            flattenIfNested(target)
 
-        // 严格校验：不是谱面包 / 信息或谱面文件坏了 / 没有按键都明确拒绝，别在素材库里留垃圾
-        val info = try {
-            readInfo(target, target.name)
-        } catch (e: IllegalArgumentException) {
-            target.deleteRecursively()
-            throw e
-        }
+            // 严格校验：不是谱面包 / 信息或谱面文件坏了 / 没有按键都明确拒绝，别在素材库里留垃圾
+            val info = readInfo(target, target.name)
 
         val media = DraftMedia(path = target.absolutePath, name = target.name, kind = KIND_CHART)
         return ImportedChart(
@@ -101,6 +120,16 @@ object EditorImport {
             cover = pickCover(target)?.let { DraftMedia(it.absolutePath, it.name, KIND_COVER) },
             info = info,
         )
+        } catch (e: Exception) {
+            // 任何失败路径（ZIP 损坏、写满、校验不过）都不留半成品目录（R18）。
+            target.deleteRecursively()
+            throw e
+        }
+    }
+
+    private fun safeZipEntry(name: String): Boolean {
+        if (name.isBlank() || name.contains('\u0000') || name.startsWith('/') || name.contains('\\')) return false
+        return name.split('/').all { part -> part.isNotEmpty() && part != "." && part != ".." && !part.contains(':') }
     }
 
     /** 解压后只有一层子目录、且谱面在那一层里，就把内容上移一层（资源包常见多套一层）。 */
@@ -110,8 +139,12 @@ object EditorImport {
         if (children.size != 1) return
         val inner = children.first()
         if (findChartFile(inner) == null) return
-        inner.listFiles()?.forEach { it.renameTo(File(dir, it.name)) }
-        inner.delete()
+        inner.listFiles()?.forEach { child ->
+            val dest = File(dir, child.name)
+            if (dest.exists()) throw IllegalArgumentException("压缩包内存在重名文件：${child.name}")
+            if (!child.renameTo(dest)) throw IllegalArgumentException("无法整理压缩包目录：${child.name}")
+        }
+        if (!inner.delete()) throw IllegalArgumentException("无法清理嵌套目录：${inner.name}")
     }
 
     // ─────────────────────────── 单个文件 ───────────────────────────
@@ -132,16 +165,25 @@ object EditorImport {
 
         val name = if (ext in DIRECT_CHART) display else "chart_${System.currentTimeMillis()}.json"
         val target = uniqueFile(mediaDir, sanitize(name))
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().buffered().use { input.copyTo(it) }
-        } ?: throw IllegalArgumentException("读不到选中的文件")
-        if (target.length() == 0L) {
-            target.delete()
-            throw IllegalArgumentException("这个文件是空的：${display.ifBlank { target.name }}")
-        }
         try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().buffered().use { sink ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_ENTRY_BYTES) throw IllegalArgumentException("谱面文件过大（上限 ${MAX_ENTRY_BYTES / 1024 / 1024} MiB）")
+                        sink.write(buf, 0, n)
+                    }
+                }
+            } ?: throw IllegalArgumentException("读不到选中的文件")
+            if (target.length() == 0L) {
+                throw IllegalArgumentException("这个文件是空的：${display.ifBlank { target.name }}")
+            }
             readInfo(target, target.name)
-        } catch (e: IllegalArgumentException) {
+        } catch (e: Exception) {
             target.delete()
             throw e
         }
@@ -203,7 +245,8 @@ object EditorImport {
     // ─────────────────────────── 小工具 ───────────────────────────
 
     private fun sanitize(name: String): String =
-        name.map { if (it in "\\/:*?\"<>|") '_' else it }.joinToString("").trim().ifBlank { "chart" }
+        name.map { if (it in "\\/:*?\"<>|\u0000-\u001f") '_' else it }
+            .joinToString("").trim().trim('.').take(120).ifBlank { "chart" }
 
     private fun uniqueDir(dir: File, name: String): File {
         var target = File(dir, name)

@@ -5,6 +5,7 @@ import android.net.Uri
 import com.daogemm.dpr.engine.NativeEngine
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 import java.util.zip.ZipInputStream
 
 /** 一份可以被列表展示、被引擎装载的谱面。 */
@@ -71,11 +72,38 @@ data class ChartEntry(
  */
 class ChartRepository(private val context: Context) {
 
+    companion object {
+        private const val MAX_ZIP_ENTRIES = 2048
+        private const val MAX_ENTRY_BYTES = 512L * 1024 * 1024
+        private const val MAX_TOTAL_BYTES = 1024L * 1024 * 1024
+        private const val MAX_COMPRESS_RATIO = 500
+    }
+
     val root: File
         get() {
             val base = context.getExternalFilesDir(null) ?: context.filesDir
             return File(base, "charts").apply { if (!exists()) mkdirs() }
         }
+
+    /** 把显示名收敛成安全单层文件名，杜绝 `.` / `..` / 分隔符造成的越界（R04）。 */
+    private fun safeDirName(raw: String): String {
+        val stem = raw.substringBeforeLast('.')
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_")
+            .trim()
+            .trim('.')
+            .take(120)
+        return stem.ifBlank { "chart" }
+    }
+
+    /** 目标必须是谱面根目录的直接子项，canonical 校验作为纵深防御。 */
+    private fun chartDir(name: String): File {
+        val rootCanonical = root.canonicalFile
+        val target = File(rootCanonical, name)
+        if (target.name != name || target.parentFile?.canonicalFile != rootCanonical) {
+            error("不合法的谱面名称：$name")
+        }
+        return target
+    }
 
     /**
      * 把 SAF uri（或分享进来的 uri）变成一份能直接用的谱面。
@@ -90,10 +118,7 @@ class ChartRepository(private val context: Context) {
      */
     fun take(uri: Uri): ChartEntry {
         val displayName = IncomingFile.displayName(context, uri)
-        val base = displayName
-            .substringBeforeLast('.')
-            .replace(Regex("""[\\/:*?"<>|]"""), "_")
-            .ifBlank { "chart" }
+        val base = safeDirName(displayName)
         return when (IncomingFile.kind(context, uri)) {
             IncomingKind.ARCHIVE -> unpack(uri, base)
             IncomingKind.CHART -> copySingle(uri, chartFileName(displayName))
@@ -115,62 +140,116 @@ class ChartRepository(private val context: Context) {
         }
     }
 
-    private fun unpack(uri: Uri, baseName: String): ChartEntry {
-        val target = File(root, baseName.ifBlank { "chart" })
-        if (target.exists()) target.deleteRecursively()
-        if (!target.mkdirs()) error("无法创建目录 ${target.name}")
+    private fun isSafeZipEntry(name: String): Boolean {
+        if (name.isBlank() || name.contains('\u0000') || name.startsWith('/') || name.contains('\\')) return false
+        return name.split('/').all { part -> part.isNotEmpty() && part != "." && part != ".." && !part.contains(':') }
+    }
 
-        var wrote = 0
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input.buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    // 防目录穿越：zip 里的 ../ 不能写到 charts/ 外面去。
-                    if (!name.contains("..") && !entry.isDirectory) {
-                        val out = File(target, name)
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zip.copyTo(it) }
-                        wrote++
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
+    /** 按实际字节数限额复制，杜绝「声明大小不可信」的 ZIP 炸弹。 */
+    private fun copyBounded(zip: ZipInputStream, out: File, maxBytes: Long): Long {
+        val buf = ByteArray(64 * 1024)
+        var written = 0L
+        out.outputStream().buffered().use { sink ->
+            while (true) {
+                val n = zip.read(buf)
+                if (n < 0) break
+                written += n
+                if (written > maxBytes) error("压缩包解压体积超出上限（上限 ${MAX_TOTAL_BYTES / 1024 / 1024} MiB），疑似压缩炸弹")
+                sink.write(buf, 0, n)
             }
-        } ?: error("读不到选中的文件")
+        }
+        return written
+    }
 
-        if (wrote == 0) {
-            target.deleteRecursively()
-            error("这个包里是空的")
-        }
-        if (target.walkTopDown().any { it.isFile && it.extension.equals("mc", ignoreCase = true) }) {
-            target.deleteRecursively()
-            error("这是 Malody 谱面，请到「Malody 导入」里打开")
-        }
-        flattenIfNested(target)
-        return try {
-            probe(target)
-        } catch (e: IllegalArgumentException) {
-            target.deleteRecursively()
-            throw e
+    private fun unpack(uri: Uri, baseName: String): ChartEntry {
+        val target = chartDir(baseName.ifBlank { "chart" })
+        val staging = chartDir(".staging_${UUID.randomUUID().toString().replace("-", "")}")
+        var backup: File? = null
+        var committed = false
+        try {
+            if (!staging.mkdirs()) error("无法创建临时目录 ${staging.name}")
+            var wrote = 0
+            var totalBytes = 0L
+            val stagingPrefix = staging.canonicalPath + File.separator
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ZipInputStream(input.buffered()).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        if (!entry.isDirectory && isSafeZipEntry(name)) {
+                            if (entry.size > MAX_ENTRY_BYTES) error("压缩包内单个文件过大：${entry.name}")
+                            if (entry.size > 0 && entry.compressedSize > 0 && entry.size > 1024 * 1024 &&
+                                entry.size.toDouble() / entry.compressedSize > MAX_COMPRESS_RATIO
+                            ) {
+                                error("压缩包压缩比异常：${entry.name}，疑似压缩炸弹")
+                            }
+                            wrote++
+                            if (wrote > MAX_ZIP_ENTRIES) error("压缩包条目过多（上限 $MAX_ZIP_ENTRIES 个）")
+                            val out = File(staging, name)
+                            if (!out.canonicalPath.startsWith(stagingPrefix)) error("压缩包包含越界路径：$name")
+                            out.parentFile?.mkdirs()
+                            totalBytes += copyBounded(zip, out, minOf(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - totalBytes))
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+            } ?: error("读不到选中的文件")
+
+            if (wrote == 0) error("这个包里是空的")
+            if (staging.walkTopDown().any { it.isFile && it.extension.equals("mc", ignoreCase = true) }) {
+                error("这是 Malody 谱面，请到「Malody 导入」里打开")
+            }
+            flattenIfNested(staging)
+            // 校验通过后才替换旧目录；失败时旧谱面保持原样，且临时目录一定被清理（R18）。
+            try {
+                probe(staging)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("谱面校验失败：${e.message ?: "不是有效的谱面"}")
+            }
+            if (target.exists()) {
+                val old = chartDir(".old_${UUID.randomUUID().toString().replace("-", "")}")
+                if (!target.renameTo(old)) error("旧谱面正在使用，暂时无法替换；请稍后重试")
+                backup = old
+            }
+            if (!staging.renameTo(target)) {
+                backup?.renameTo(target)
+                backup = null
+                error("无法将校验通过的谱面放到目标目录")
+            }
+            committed = true
+            return probe(target)
+        } finally {
+            staging.deleteRecursively()
+            if (!committed) backup?.deleteRecursively()
         }
     }
 
     private fun copySingle(uri: Uri, displayName: String): ChartEntry {
-        val safe = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
-        val target = File(root, safe)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().buffered().use { input.copyTo(it) }
-        } ?: error("读不到选中的文件")
-        if (target.length() == 0L) {
-            target.delete()
-            error("这个文件是空的")
-        }
-        return try {
-            probe(target)
-        } catch (e: IllegalArgumentException) {
-            target.delete()
-            throw e
+        val safe = chartFileName(displayName)
+        val target = chartDir(safe)
+        val tmp = chartDir(".tmp_${UUID.randomUUID().toString().replace("-", "")}")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().buffered().use { sink ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_ENTRY_BYTES) error("谱面文件过大（上限 ${MAX_ENTRY_BYTES / 1024 / 1024} MiB）")
+                        sink.write(buf, 0, n)
+                    }
+                }
+            } ?: error("读不到选中的文件")
+            if (tmp.length() == 0L) error("这个文件是空的")
+            probe(tmp)
+            if (target.exists() && !target.delete()) error("旧谱面正在使用，暂时无法替换；请稍后重试")
+            if (!tmp.renameTo(target)) error("无法写入谱面文件：${target.name}")
+            return probe(target)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -237,8 +316,12 @@ class ChartRepository(private val context: Context) {
         if (children.size != 1) return
         val inner = children.first()
         if (!hasInfo(inner)) return
-        inner.listFiles()?.forEach { it.renameTo(File(dir, it.name)) }
-        inner.delete()
+        inner.listFiles()?.forEach { child ->
+            val dest = File(dir, child.name)
+            if (dest.exists()) error("压缩包内存在重名文件：${child.name}")
+            if (!child.renameTo(dest)) error("无法整理压缩包目录：${child.name}")
+        }
+        if (!inner.delete()) error("无法清理嵌套目录：${inner.name}")
     }
 
     private fun hasInfo(dir: File): Boolean =

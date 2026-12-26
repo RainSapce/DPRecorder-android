@@ -19,7 +19,7 @@ mod egl_pb;
 /// 那一份只依赖 `dps::fs` / `anyhow` / `serde`，所以引擎宿主可以直接用同一套实现。
 mod dpe;
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CString};
 
 use dps::config::Config;
 use ndk_sys::{jboolean, jclass, jfloat, jint, jlong, jobject, jstring, JNIEnv};
@@ -414,27 +414,55 @@ fn deliver(json: &str) {
         if mid.is_null() {
             return;
         }
-        let Ok(cstr) = CString::new(json) else { return };
-        let s = ((**env).NewStringUTF.unwrap())(env, cstr.as_ptr());
-        ((**env).CallVoidMethod.unwrap())(env, ctx as jobject, mid, s);
-        ((**env).DeleteLocalRef.unwrap())(env, s);
+        // 谱面 JSON 可能含 emoji / CJK 扩展字符（真实 UTF-8 的 4 字节序列），
+        // 而 NewStringUTF 要求 Modified UTF-8，ART 会直接 abort；一律走 UTF-16。
+        let s = to_jstring(env, json);
+        if !s.is_null() {
+            ((**env).CallVoidMethod.unwrap())(env, ctx as jobject, mid, s);
+            ((**env).DeleteLocalRef.unwrap())(env, s as jobject);
+        }
         ((**env).DeleteLocalRef.unwrap())(env, class);
     }
 }
 
+/// 清除 JNI 调用留下的 pending exception，避免把 Java 异常带回渲染线程导致崩溃。
+pub(crate) unsafe fn clear_exception(env: JNIEnv) {
+    if let Some(check) = (**env).ExceptionCheck {
+        if check(env) != 0 {
+            if let Some(clear) = (**env).ExceptionClear {
+                clear(env);
+            }
+        }
+    }
+}
+
+/// 把 Java `String` 读成 Rust `String`。用 `GetStringChars`（UTF-16）而不是
+/// `GetStringUTFChars`（Modified UTF-8），非 BMP 字符不会被替换成 U+FFFD。
 pub(crate) unsafe fn string_from_java(s: jstring) -> String {
     if s.is_null() {
         return String::new();
     }
     let env = miniquad::native::attach_jni_env();
-    let get = (**env).GetStringUTFChars.unwrap();
-    let release = (**env).ReleaseStringUTFChars.unwrap();
-    let ptr = get(env, s, std::ptr::null_mut());
-    if ptr.is_null() {
+    if env.is_null() {
         return String::new();
     }
-    let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+    let Some(len_fn) = (**env).GetStringLength else { return String::new() };
+    let Some(get) = (**env).GetStringChars else { return String::new() };
+    let Some(release) = (**env).ReleaseStringChars else { return String::new() };
+    let len = len_fn(env, s) as usize;
+    if len == 0 {
+        clear_exception(env);
+        return String::new();
+    }
+    let ptr = get(env, s, std::ptr::null_mut());
+    if ptr.is_null() {
+        clear_exception(env);
+        return String::new();
+    }
+    let units = std::slice::from_raw_parts(ptr, len);
+    let out = String::from_utf16_lossy(units);
     release(env, s, ptr);
+    clear_exception(env);
     out
 }
 
@@ -444,12 +472,31 @@ unsafe fn jstring_owned(_env: JNIEnv, s: jstring) -> String {
     string_from_java(s)
 }
 
-/// 反向：把 Rust 字符串交给 Java。调用方自己负责在合适的地方用（本地引用会在
-/// 回到 Java 后由 ART 回收）。
+/// 反向：把 Rust 字符串交给 Java，走 `NewString`（UTF-16），返回局部引用。
+/// 调用方负责在合适的地方释放（回到 Java 后 ART 也会回收）。
 pub(crate) unsafe fn to_jstring(s: &str) -> jstring {
-    let env = miniquad::native::attach_jni_env();
-    let c = CString::new(s).unwrap_or_default();
-    ((**env).NewStringUTF.unwrap())(env, c.as_ptr())
+    to_jstring_with(miniquad::native::attach_jni_env(), s)
+}
+
+pub(crate) unsafe fn to_jstring_with(env: JNIEnv, s: &str) -> jstring {
+    if env.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(new_string) = (**env).NewString else { return std::ptr::null_mut() };
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let out = new_string(env, units.as_ptr(), units.len() as ndk_sys::jsize);
+    clear_exception(env);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn utf16_roundtrip_handles_non_bmp() {
+        let text = r#"{"name":"🎵 冰墩墩𠀀","path":"/sdcard/DPRecorder/out/歌🎵.pez"}"#;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(String::from_utf16_lossy(&units), text);
+    }
 }
 
 /// 最小 JSON 字符串转义，与 `engine` 里那份同义（这里不能复用，模块是私有的）。
