@@ -1,5 +1,6 @@
 package com.daogemm.dpr.engine
 
+import android.util.Log
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONObject
@@ -83,12 +84,23 @@ data class PlayResult(
  */
 object EngineEvents {
 
+    private const val TAG = "EngineEvents"
+
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
     val events = _events.asSharedFlow()
 
     fun emit(raw: String) {
-        val event = runCatching { parse(raw) }.getOrNull() ?: return
-        _events.tryEmit(event)
+        runCatching { parse(raw) }.fold(
+            onSuccess = { _events.tryEmit(it) },
+            onFailure = { e ->
+                // 解析失败绝不能静默丢弃：至少打日志，导出错误还要兜底通知队列，
+                // 否则 ExportQueue.activeId 会永远停在 RUNNING，之后所有渲染任务都排队不动。
+                Log.e(TAG, "引擎事件解析失败: ${raw.take(500)}", e)
+                if (raw.contains("export_error")) {
+                    _events.tryEmit(EngineEvent.ExportError("引擎事件解析失败: ${raw.take(300)}"))
+                }
+            },
+        )
     }
 
     private fun parse(raw: String): EngineEvent {

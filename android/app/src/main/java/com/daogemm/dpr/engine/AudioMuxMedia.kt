@@ -30,6 +30,37 @@ object AudioMuxMedia {
     private class Pcm(val data: FloatArray, val rate: Int, val channels: Int)
 
     /**
+     * 原始 float 分块扩容缓冲。
+     *
+     * 不能用 `MutableList<Float>`：Kotlin/JVM 上它会把每个采样装箱成独立 `Float` 对象，
+     * 5 分钟立体声 48kHz ≈ 2880 万次装箱（≈690MB），长谱面导出必 OOM。
+     */
+    private class PcmBuilder(initialCapacity: Int) {
+        private var data = FloatArray(initialCapacity.coerceIn(1024, 32_000_000))
+        var size: Int = 0
+            private set
+
+        fun append(src: FloatArray, count: Int = src.size) {
+            if (count <= 0) return
+            val need = size + count
+            if (need > data.size) {
+                var cap = data.size
+                while (cap < need) {
+                    val next = if (cap <= (Int.MAX_VALUE - 8) / 2) cap * 2 else Int.MAX_VALUE - 8
+                    if (next == cap) throw OutOfMemoryError("PCM 缓冲超过数组上限")
+                    cap = next
+                }
+                data = data.copyOf(cap)
+            }
+            System.arraycopy(src, 0, data, size, count)
+            size = need
+        }
+
+        fun toFloatArray(): FloatArray =
+            if (size == data.size) data else data.copyOf(size)
+    }
+
+    /**
      * 把音乐与打击音混进 [video]，写到 [out]。返回 null 表示成功。
      *
      * @param startSec 视频第 0 秒对应音乐里的第几秒；正数从音乐中间裁，负数前面补静音。
@@ -96,7 +127,11 @@ object AudioMuxMedia {
             val codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
-            val out = mutableListOf<Float>()
+            // 按目标时长预估初始容量，减少扩容拷贝；同时保持原始 float 不装箱。
+            val estimateFrames = if (durationUs > 0 && durationUs < 3600.0) {
+                (durationUs * srcRate).toLong() + 4096L
+            } else 16384L
+            val out = PcmBuilder((estimateFrames * srcCh).coerceIn(1024L, 32_000_000L).toInt())
             val info = MediaCodec.BufferInfo()
             var inputEof = false
             var sawOutputFormat = false
@@ -140,7 +175,7 @@ object AudioMuxMedia {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 val pcm = toFloat(buf, enc)
-                                pcm.forEach { out.add(it) }
+                                out.append(pcm)
                             }
                         }
                         val eof = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0

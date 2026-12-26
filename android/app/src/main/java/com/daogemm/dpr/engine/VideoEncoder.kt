@@ -5,6 +5,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
@@ -55,6 +56,10 @@ class VideoEncoder(
     private var i420Buf: ByteArray? = null
     /** 输入 Image 的平面布局只打一次日志，避免每帧刷屏。 */
     private var layoutLogged = false
+    /** Flexible 编码器在 getInputImage 失败时，兜底该灌 NV12 还是 I420。 */
+    private var flexibleFallbackPlanar = false
+    /** 半平面下 U/V 是否共享同一段内存（V 起点 = U + 1）；只探测一次。 */
+    private var uvShared: Boolean? = null
 
     /** 启动编码器。失败抛异常。 */
     fun start() {
@@ -108,6 +113,12 @@ class VideoEncoder(
                 if (tryMime != mime) Log.w(TAG, "编码器 $mime 不可用，已退回 $tryMime")
                 usedMime = tryMime
                 colorFormat = fmt
+                flexibleFallbackPlanar = fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible &&
+                    runCatching {
+                        val supported = codec.codecInfo.getCapabilitiesForType(tryMime).colorFormats.toSet()
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar !in supported &&
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in supported
+                    }.getOrDefault(false)
                 return codec to format
             } catch (e: IllegalArgumentException) {
                 Log.w(TAG, "configure 失败（$tryMime color=$fmt），换下一个", e)
@@ -163,18 +174,17 @@ class VideoEncoder(
         val enc = encoder ?: return false
         val ptsUs = frameIndex * 1_000_000L / fps
 
-        var waitedMs = 0
+        // dequeueInputBuffer 的参数是**微秒**，10_000 = 10ms（不是 10 秒）。
+        // 用单调时钟计真实耗时，把 drainEncoder 的耗时也算进 3s 上限，避免循环计数偏差。
+        val deadline = SystemClock.elapsedRealtime() + FEED_TIMEOUT_MS
         var inIdx = -1
         while (inIdx < 0) {
             inIdx = enc.dequeueInputBuffer(10_000)
             // 抽走已经编好的帧，编码器才有空位继续吃输入。
             drainEncoder(endOfStream = false)
-            if (inIdx < 0) {
-                waitedMs += 10
-                if (waitedMs >= FEED_TIMEOUT_MS) {
-                    Log.w(TAG, "编码器 3s 没腾出输入缓冲，丢掉第 $frameIndex 帧")
-                    return false
-                }
+            if (inIdx < 0 && SystemClock.elapsedRealtime() >= deadline) {
+                Log.w(TAG, "编码器 ${FEED_TIMEOUT_MS}ms 没腾出输入缓冲，丢掉第 $frameIndex 帧")
+                return false
             }
         }
 
@@ -210,7 +220,9 @@ class VideoEncoder(
         }.onFailure {
             Log.e(TAG, "第 $frameIndex 帧写入编码器失败，退回整块灌入", it)
         }.getOrElse {
-            runCatching { putContiguous(enc, inIdx, yuv) }.getOrDefault(0)
+            // 兜底也必须按协商后的颜色格式选布局：Flexible 若实际只吃 I420，
+            // 把 NV12 整块灌进去会导致 U/V 错位、成片发紫绿。
+            runCatching { putContiguous(enc, inIdx, fallbackBytes(yuv)) }.getOrDefault(0)
         }
         enc.queueInputBuffer(inIdx, 0, written, ptsUs, 0)
         frameCount++
@@ -299,16 +311,21 @@ class VideoEncoder(
         val yBytes = minOf(width, image.width)
         val uvRows = minOf(uvH, image.height / 2)
 
+        val semiPlanar = uPlane.pixelStride == 2 && vPlane.pixelStride == 2
+        val sharedUv = if (semiPlanar) {
+            uvShared ?: detectSharedUv(uPlane, vPlane).also { uvShared = it }
+        } else false
+
         // ── 快路径：紧凑 NV12 整块灌 ──
         //
-        // 条件是「目标行宽正好等于帧宽」+「U/V 是同一块内存的半平面」+「Y 与 UV 各自
-        // 独立的 buffer」。这时三块内存就是紧凑 NV12 的原样切片，一次 `put` 就够。
+        // 条件是「目标行宽正好等于帧宽」+「已探测确认 U/V 共享半平面内存」+「Y 与 UV
+        // 各自独立的 buffer」。这时三块内存就是紧凑 NV12 的原样切片，一次 `put` 就够。
         // 走下面那段通用逻辑的话，1080p 每帧要调 1620 次 `ByteBuffer.put`（每次都有
         // JNI 跳转与边界检查），白白吃掉几毫秒 —— 而 1080/1920 这些常见尺寸本来就是
         // 16 的倍数，绝大多数编码器都落在这一档。
         if (yRows == height && yBytes == width && yPlane.rowStride == width &&
-            uvRows == uvH && uPlane.pixelStride == 2 && uPlane.rowStride == width &&
-            uPlane.buffer !== vPlane.buffer && yPlane.buffer !== uPlane.buffer
+            uvRows == uvH && semiPlanar && sharedUv && uPlane.rowStride == width &&
+            yPlane.buffer !== uPlane.buffer
         ) {
             putWhole(yPlane, nv12, 0, ySize)
             putWhole(uPlane, nv12, ySize, nv12.size - ySize)
@@ -319,21 +336,33 @@ class VideoEncoder(
         writeRows(yPlane, 0, yRows, nv12, 0, width, yBytes)
 
         // ── U / V ──
-        if (uPlane.pixelStride == 2) {
+        if (semiPlanar) {
             // 半平面：源行本身就是 `U,V,U,V…`，整行搬进 U 平面即可。
             writeRows(uPlane, 0, uvRows, nv12, ySize, width, width)
 
-            // V 平面是同一块内存「起点 +1」的别名视图，写 U 时已经顺带写好了；
-            // 只有它真的是另一个对象时（即不共享同一段内存）才再单独写一次，
-            // 否则会把刚写进去的 U 字节整体抹掉、色度错位一个采样。
-            if (vPlane.pixelStride == 2 && uPlane.buffer !== vPlane.buffer) {
-                writeRows(vPlane, 0, uvRows, nv12, ySize + 1, width, width - 1)
+            // V 与 U 共享内存（V = U+1）时，写 U 已顺带把 V 写好；
+            // 若 U/V 是各自独立分配的 buffer，必须按 pixelStride=2 把每行的奇数位
+            // 单独写进 V 平面，否则 V 会保留旧帧/全零。
+            if (!sharedUv) {
+                if (vPlaneBuf?.size != width * uvH) vPlaneBuf = ByteArray(width * uvH)
+                val vArea = vPlaneBuf!!
+                for (row in 0 until uvRows) {
+                    val src = ySize + row * width
+                    val dst = row * width
+                    for (c in 0 until uvW) {
+                        val s = src + c * 2 + 1
+                        if (s >= nv12.size) break
+                        // 偶数位放 V 采样，奇数位是 pixelStride=2 的填充（保持 0）。
+                        vArea[dst + c * 2] = nv12[s]
+                    }
+                }
+                writeRows(vPlane, 0, uvRows, vArea, 0, width, width)
             }
         } else {
             // 平面：先把交错的 UV 拆成两块连续平面，再整块搬。
-            if (uPlaneBuf?.size != uvSize) {
+            if (uPlaneBuf?.size != uvSize || vPlaneBuf?.size != width * uvH) {
                 uPlaneBuf = ByteArray(uvSize)
-                vPlaneBuf = ByteArray(uvSize)
+                vPlaneBuf = ByteArray(width * uvH)
             }
             val uArea = uPlaneBuf!!
             val vArea = vPlaneBuf!!
@@ -397,6 +426,34 @@ class VideoEncoder(
         if (n <= 0) return
         buf.position(0)
         buf.put(src, srcOffset, n)
+    }
+
+    /** 兜底整块灌入时，按协商后的真实颜色格式准备字节布局。 */
+    private fun fallbackBytes(yuv: ByteArray): ByteArray =
+        if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar ||
+            (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible && flexibleFallbackPlanar)
+        ) toI420(yuv) else yuv
+
+    /**
+     * 探测半平面下 U/V 是否共享同一段底层内存（V 起点 = U + 1）。
+     *
+     * 不能靠 `uPlane.buffer === vPlane.buffer` 判断：Android 常把同一块内存以两个
+     * `position` 不同的 ByteBuffer 视图交出来（对象不同却共享内存）。这里只改 U 的
+     * 头两个字节后读 V[0]：若读到 U[1] 的标记，说明 V 是 U+1 的别名；紧接着整帧 UV
+     * 会被完整覆盖，探测写入不会影响成片。
+     */
+    private fun detectSharedUv(uPlane: Image.Plane, vPlane: Image.Plane): Boolean {
+        val u = uPlane.buffer
+        val v = vPlane.buffer
+        if (u === v) return true
+        if (u.capacity() < 2 || v.capacity() < 1) return false
+        return runCatching {
+            u.limit(u.capacity())
+            v.limit(v.capacity())
+            u.put(0, 0x5A.toByte())
+            u.put(1, 0xA5.toByte())
+            v.get(0) == 0xA5.toByte()
+        }.getOrDefault(false)
     }
 
     /** 整块连续字节写进输入缓冲，返回实际写入的字节数（缓冲比帧小时会被截断）。 */

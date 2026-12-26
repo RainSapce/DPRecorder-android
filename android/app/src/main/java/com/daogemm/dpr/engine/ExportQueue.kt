@@ -426,7 +426,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
     private fun completeTask(id: String, uri: Uri?, error: String?) {
         val i = tasks.indexOfFirst { it.id == id }
         if (i < 0) {
-            if (uri != null) runCatching { context.contentResolver.delete(uri, null, null) }
+            deleteOutputUri(uri)
             activeId = null
             startNext()
             return
@@ -434,7 +434,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         val task = tasks[i]
         // 混音频期间被取消：成品扔掉，别留在相册里。
         if (task.status == ExportStatus.CANCELED) {
-            if (uri != null) runCatching { context.contentResolver.delete(uri, null, null) }
+            deleteOutputUri(uri)
             cleanupTemp(task)
             activeId = null
             save()
@@ -544,8 +544,13 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
     /** 兼容旧任务的 content:// 与新的 file:// 输出 URI。 */
     private fun deleteOutputUri(raw: String) {
         if (raw.isBlank()) return
+        deleteOutputUri(Uri.parse(raw))
+    }
+
+    /** 媒体库扫描失败时 `DprPaths.scan` 会回退为 file://，不能交给 contentResolver.delete。 */
+    private fun deleteOutputUri(uri: Uri?) {
+        if (uri == null) return
         runCatching {
-            val uri = Uri.parse(raw)
             if (uri.scheme == "file") {
                 uri.path?.let { java.io.File(it).delete() }
             } else {

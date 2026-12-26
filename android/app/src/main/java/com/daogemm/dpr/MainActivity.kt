@@ -251,10 +251,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (enc != null) {
             if (reason.isEmpty()) enc.finish() else enc.release()
         }
-        // 通知 UI 层
+        // 通知 UI 层。reason 来自 Rust 的 `format!("render error: {err:?}")`，
+        // 可能含引号 / 反斜杠 / 换行，必须用 JSONObject 转义，不能拼字符串。
         com.daogemm.dpr.engine.EngineEvents.emit(
-            if (reason.isEmpty()) """{"type":"export_done"}"""
-            else """{"type":"export_error","message":"$reason"}"""
+            if (reason.isEmpty()) {
+                org.json.JSONObject().put("type", "export_done").toString()
+            } else {
+                org.json.JSONObject().put("type", "export_error").put("message", reason).toString()
+            }
         )
     }
 

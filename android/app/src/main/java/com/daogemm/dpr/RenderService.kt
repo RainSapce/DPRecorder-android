@@ -40,10 +40,16 @@ class RenderService : Service() {
             onCancel?.invoke()
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "正在渲染"
+        // 进程被杀后若系统重建服务，intent 为 null 且导出队列/编码器状态已经丢失：
+        // 不再显示一条点不掉、没有真实进度的「假渲染」通知。
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "正在渲染"
         startForeground(NOTIFY_ID, build(this, title, "准备中…", 0, 0, cancelable = false))
         running = true
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
