@@ -184,10 +184,8 @@ class VideoDecoder(path: String) : Closeable {
         colorSpaceId = when (std) {
             MediaFormat.COLOR_STANDARD_BT2020 -> 2
             MediaFormat.COLOR_STANDARD_BT709 -> 1
-            MediaFormat.COLOR_STANDARD_BT601,
-            MediaFormat.COLOR_STANDARD_BT470BG,
-            MediaFormat.COLOR_STANDARD_SMPTE170M,
-            MediaFormat.COLOR_STANDARD_SMPTE240M -> 0
+            MediaFormat.COLOR_STANDARD_BT601_PAL,
+            MediaFormat.COLOR_STANDARD_BT601_NTSC -> 0
             else -> if (width >= 1280 || height >= 720) 1 else 0
         }
         fullRangeFlag = if (format.containsKey(MediaFormat.KEY_COLOR_RANGE)) {

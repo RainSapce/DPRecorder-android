@@ -115,7 +115,8 @@ object EngineHost : ExportHost {
         if (host !== context) return
         host = null
         if (isBusy()) {
-            CliRenderService.start(context.applicationContext)
+            // Activity 被关时仍有导出在跑：交给前台服务保活；服务自身退出则不重启自己。
+            if (context is MainActivity) CliRenderService.start(context.applicationContext)
             return
         }
         release()
