@@ -97,8 +97,8 @@ fun RenderPanelScreen(
     onTweakOffset: () -> Unit,
     showPlayButton: Boolean = true,
     /**
-     * 导出进行中：只在操作条上提示「渲染中也可以游玩 / 预览」。
-     * 游玩 / 预览现在跑在独立进程（`:play` 的 `PlayActivity`），不再禁用按钮。
+     * 导出进行中：禁用「调整延时」（游玩 / 预览跑在独立进程 `:play` 的 `PlayActivity`，
+     * 仍可随时打开；新渲染任务照常排队）。
      */
     busy: Boolean = false,
     onPart: (Part) -> Unit = {},
@@ -118,6 +118,7 @@ fun RenderPanelScreen(
     var presetNames by remember { mutableStateOf(RenderPresets.names(context)) }
     var showSavePreset by remember { mutableStateOf(false) }
     var showImportPreset by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var presetInput by remember { mutableStateOf("") }
 
     // 锚点定位：元素在根坐标里的 y（随滚动变化）+ 滚动视口顶在根坐标里的 y。
@@ -229,7 +230,7 @@ fun RenderPanelScreen(
                 onTweakOffset = onTweakOffset,
                 onPlay = onPlay,
                 onPreview = onPreview,
-                onRender = onRender,
+                onRender = { showExportDialog = true },
                 showPlayButton = showPlayButton,
                 busy = busy,
             )
@@ -416,6 +417,18 @@ fun RenderPanelScreen(
             )
         }
     }
+
+    // 点「渲染」先弹导出参数（分辨率 / 帧率，留空 = 默认 1080P60），确认后保存并交给上层入队。
+    if (showExportDialog) {
+        ExportSpecDialog(
+            onDismiss = { showExportDialog = false },
+            onConfirm = { format ->
+                RenderConfigData.setExportFormat(context, format)
+                showExportDialog = false
+                onRender()
+            },
+        )
+    }
 }
 
 /** 预设配置分区：预设下拉 + 保存 / 删除 / 导出到剪贴板 / 从剪贴板导入（桌面端 1.4.0 同款动作）。 */
@@ -459,14 +472,6 @@ private fun RenderActionBar(
 ) {
     Column(Modifier.fillMaxWidth().background(Phi.BgBase)) {
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Phi.Border3))
-        if (busy) {
-            Text(
-                "正在渲染：可继续点「渲染」排队；游玩 / 预览在独立进程运行，照常可用",
-                color = Phi.TextDimmed,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 3.dp),
-            )
-        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
