@@ -206,7 +206,7 @@ object CliBridge {
     /**
      * 把预设快照（UI 键）换算成引擎配置 JSON，不改动用户当前配置与磁盘设置。
      */
-    private fun presetEngineJson(context: Context, name: String, chartPath: String): String {
+    private fun presetEngineJson(context: Context, name: String, chartPath: String): JSONObject {
         if (RenderPresets.snapshot(context, name) == null) error("找不到预设：$name")
         val backup = HashMap(RenderConfigData.values)
         try {
@@ -217,7 +217,7 @@ object CliBridge {
                 val k = keys.next()
                 if (RenderConfigData.values.containsKey(k)) RenderConfigData.values[k] = snap.get(k)
             }
-            return RenderConfigData.engineJsonFor(chartPath, forExport = true)
+            return JSONObject(RenderConfigData.engineJsonFor(chartPath, forExport = true))
         } finally {
             RenderConfigData.values.clear()
             RenderConfigData.values.putAll(backup)
