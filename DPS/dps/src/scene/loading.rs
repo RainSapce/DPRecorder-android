@@ -108,7 +108,7 @@ impl LoadingScene {
                 .map(|line| line.to_string())
                 .collect::<Vec<_>>();
 
-            info.tip = Some(tips.choose(&mut rng()).unwrap().to_owned());
+            info.tip = Some(tips.choose(&mut rng()).cloned().unwrap_or_default());
         }
         // 谱面包自带的谱面修改（DPE 生成的 `.pez` 里那份 `config.toml`）：只盖进这一局的
         // 游玩配置，加载界面仍旧用玩家自己的设置。

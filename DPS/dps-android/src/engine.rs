@@ -338,9 +338,8 @@ async fn load_native(
         config.play_end_time = end;
     }
 
-    // 安卓端不显示 Tip 与简介：加载页左下角随机 Tip 会盖住画面，info.intro 在移动端也无处安放。
-    // 置为 Some("") 可同时阻止 loading.rs 去读 tips.txt，空的文本不会画出来。
-    info.tip = Some(String::new());
+    // 加载页的 Tip（谱面自带 tip 或内置 tips.txt 随机一条）需要正常显示，不要清空 info.tip；
+    // 简介在安卓端没有展示入口，清空即可。
     info.intro.clear();
 
     // `BasicPlayer` 会一路传进 `GameScene` → `EndingScene`：结算页名字下面的 RKS
