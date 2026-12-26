@@ -124,15 +124,20 @@ jobs:
           ls -lh android/app/build/outputs/apk/debug/
           unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/.*/libdps_engine.so|assets/font.ttf|AndroidManifest.xml' | head -20
 
-      # 以下两步是本工作流与 android.yml 的差异所在。
+      - name: 打包 CLI（通用 zip + 可选 Magisk 模块）
+        run: bash cli/build.sh
+
+      # 以下三步是本工作流与 android.yml 的差异所在：整理并发布带 CLI 的 Release 产物。
       - name: 整理 Release 产物
         run: |
           set -euo pipefail
           echo "TAG=$TAG"
           mkdir -p release-assets
           cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/DPRecorder-${TAG}-android-dual-abi.apk"
+          cp cli/dist/DPRecorder-cli.zip "release-assets/DPRecorder-cli-${TAG}.zip"
+          cp cli/dist/DPRecorder-cli-magisk.zip "release-assets/DPRecorder-cli-magisk-${TAG}.zip"
           ls -lh release-assets
-          sha256sum release-assets/*.apk
+          sha256sum release-assets/*
 
       - name: 发布 GitHub Release
         env:
@@ -140,11 +145,31 @@ jobs:
         run: |
           set -euo pipefail
           echo "TAG=$TAG"
+          cat > release-notes.md <<'EOF'
+          ## 主要变化
+
+          - 打击特效按 DPR 桌面端统一渲染路径，拆除导出延迟补画旁路，修复成片特效掉帧
+          - 谱面导入严格校验：拒绝空文件、损坏、非谱面、字段缺失与格式不兼容，并给出具体原因；兼容 PEC BOM 与整数 mods
+          - 导出管线修复：OOM、JSON 错误丢失、编码器色彩布局兜底与取消/服务残留
+          - 游玩 / 渲染拆进程后修复首帧加载遮罩与导出参数弹窗按钮被挤出
+          - 统一所有文件访问权限与 `/sdcard/DPRecorder/out` 输出目录
+          - 恢复进入歌曲加载页 Tip，修复结算页 RKS 不显示
+          - 新增对齐桌面端的 `cli/dpr` 命令行渲染（通用 zip，另提供可选 Magisk 模块 zip）
+          - 导出参数弹窗支持分辨率 / 帧率自定义（默认 1080P60）
+
+          ## 产物
+
+          - `DPRecorder-<TAG>-android-dual-abi.apk`：arm64-v8a + armeabi-v7a 双 ABI
+          - `DPRecorder-cli-<TAG>.zip`：通用 CLI（无需 Root / Magisk）
+          - `DPRecorder-cli-magisk-<TAG>.zip`：可选 Magisk 模块形式
+          EOF
+          sed -i "s/<TAG>/$TAG/g" release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，改为上传/覆盖 APK"
-            gh release upload "$TAG" release-assets/*.apk --clobber
+            echo "Release $TAG 已存在，改为上传/覆盖产物并更新说明"
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release-assets/*.apk \
+            gh release create "$TAG" release-assets/* \
               --title "DPRecorder-android ${TAG} · Android（双 ABI）" \
-              --generate-notes
+              --notes-file release-notes.md
           fi
