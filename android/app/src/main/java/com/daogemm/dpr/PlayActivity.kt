@@ -34,8 +34,8 @@ import com.daogemm.dpr.settings.GameSettings
 import com.daogemm.dpr.ui.AppTheme
 import com.daogemm.dpr.ui.PlayScreen
 import com.daogemm.dpr.ui.PlaySession
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.yield
 import quad_native.QuadNative
 import java.io.File
 
@@ -247,20 +247,30 @@ private fun PlayRoot(
     val context = LocalContext.current
     val session = remember { PlaySession().also { it.preview = preview } }
 
-    // 先订阅再装载：`loading` / `loaded` 可能在 `loadChart` 之后马上回报，
-    // 订阅晚一步就会丢掉，界面永远停在「正在加载谱面…」。
+    // 先订阅再装载：`loading` / `loaded` / `loading_page` 可能在 `loadChart` 之后马上回报，
+    // 订阅晚一步就会丢掉（SharedFlow 没有 replay），界面永远停在「正在加载谱面…」。
+    // 用 UNDISPATCHED 让收集协程在调用 loadChart 之前就完成订阅。
     LaunchedEffect(Unit) {
-        launch {
+        launch(start = CoroutineStart.UNDISPATCHED) {
             EngineEvents.events.collect { event ->
                 when (event) {
                     is EngineEvent.Loading -> session.loading = true
                     is EngineEvent.Loaded -> session.info = event
-                    is EngineEvent.LoadingPage -> Unit
+                    // 引擎自己的加载页（原版 LoadingScene）已经压进场景栈：撤掉 Compose
+                    // 这层不透明遮罩，后面加载页 / 谱面 / 结算页全部由引擎绘制。
+                    is EngineEvent.LoadingPage -> {
+                        session.loading = false
+                        session.shell = true
+                    }
+                    // 交互游玩走原版场景栈，引擎不会报离线导出专用的 `started`（时长事件）；
+                    // 第一条 `state`（每 100ms 一次）只会在 GameScene 建好后发出，拿它当
+                    // 「谱面已经进到游玩阶段」：撤掉遮罩，并让返回键改为唤出暂停界面。
                     is EngineEvent.Started -> {
                         session.loading = false
                         session.started = true
                     }
                     is EngineEvent.Tick -> {
+                        session.started = true
                         session.time = event.time
                         session.state = event.state
                     }
@@ -272,7 +282,7 @@ private fun PlayRoot(
                         session.failed = event.message
                         // 已经在谱面里出错（不是装载阶段）：引擎画面不可用，提示后直接退出；
                         // 装载阶段的失败留在 `session.failed`，由 PlayScreen 的遮罩显示「返回」。
-                        if (session.started) {
+                        if (session.shell || session.started) {
                             android.widget.Toast.makeText(
                                 context,
                                 "加载失败：${event.message.take(120)}",
@@ -287,7 +297,6 @@ private fun PlayRoot(
                 }
             }
         }
-        yield()
         NativeEngine.loadChart(
             entry.path,
             NativeEngine.GameMode.NORMAL,

@@ -12,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -148,7 +150,16 @@ fun PhiDialog(
                     lineHeight = 31.sp,
                     textAlign = TextAlign.Center,
                 )
-                Column(Modifier.padding(horizontal = 22.dp), content = content)
+                // 内容区可滚动：横屏手机只有 350~400dp 高，导出参数这类较高的弹窗若把
+                // 标题和按钮一起挤出屏幕，底部「开始渲染」就点不到了。weight(1f, fill=false)
+                // 让内容放得下时按原高、放不下时只占剩余高度并在内部滚动，标题与按钮始终可见。
+                Column(
+                    Modifier
+                        .padding(horizontal = 22.dp)
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    content = content,
+                )
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp),

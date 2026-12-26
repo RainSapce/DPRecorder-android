@@ -46,7 +46,9 @@ fun PlayScreen(
     val context = LocalContext.current
     val settings = GameSettings.load(context)
 
-    if (!session.started) {
+    // 交互游玩走引擎原版场景栈：`LoadingPage`（引擎自己的加载页）压栈后就撤掉 Compose
+    // 遮罩，后面全由引擎画；`started` 是离线导出专用事件，原生播放路径不会发它。
+    if (!session.started && !session.shell) {
         LoadingOverlay(entry, session, onBack)
         return
     }

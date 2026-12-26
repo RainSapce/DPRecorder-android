@@ -80,37 +80,37 @@ fun ExportSpecDialog(
             PhiDialogButton("开始渲染", { confirm() }, primary = true)
         },
     ) {
-        PhiDialogLine("分辨率与帧率留空即使用默认 ${RenderConfigData.DEFAULT_RESOLUTION} · ${RenderConfigData.DEFAULT_FPS} FPS。")
-        Spacer(Modifier.height(12.dp))
+        PhiDialogLine("留空即默认 ${RenderConfigData.DEFAULT_RESOLUTION} · ${RenderConfigData.DEFAULT_FPS} FPS。")
+        Spacer(Modifier.height(6.dp))
 
         PhiDialogLabel("常用分辨率")
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         PhiSegmented(
             options = resolutionPresets,
             selected = resText.trim().takeIf { it in resolutionPresets },
             onSelect = { resText = it; error = "" },
         )
-        Spacer(Modifier.height(10.dp))
-        PhiDialogLabel("分辨率（宽x高，留空默认 ${RenderConfigData.DEFAULT_RESOLUTION}）")
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
+        PhiDialogLabel("分辨率（宽x高，留空默认 1920x1080）")
+        Spacer(Modifier.height(2.dp))
         DprTextField(
             value = resText,
             onValueChange = { resText = it; error = "" },
             modifier = Modifier.fillMaxWidth(),
             placeholder = RenderConfigData.DEFAULT_RESOLUTION,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(6.dp))
 
         PhiDialogLabel("常用帧率")
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         PhiSegmented(
             options = fpsPresets,
             selected = fpsText.trim().takeIf { it in fpsPresets },
             onSelect = { fpsText = it; error = "" },
         )
-        Spacer(Modifier.height(10.dp))
-        PhiDialogLabel("帧率（FPS，留空默认 ${RenderConfigData.DEFAULT_FPS}）")
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
+        PhiDialogLabel("帧率（FPS，留空默认 60）")
+        Spacer(Modifier.height(2.dp))
         DprTextField(
             value = fpsText,
             onValueChange = { fpsText = it; error = "" },
@@ -118,7 +118,7 @@ fun ExportSpecDialog(
             numeric = true,
             placeholder = RenderConfigData.DEFAULT_FPS,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         if (error.isNotEmpty()) {
             Text(error, color = Phi.Error, fontSize = 12.sp)
         } else if (preview != null) {

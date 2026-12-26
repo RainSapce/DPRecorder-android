@@ -68,6 +68,15 @@ sealed interface Route {
 class PlaySession {
     var loading by mutableStateOf(false)
     var started by mutableStateOf(false)
+    /**
+     * 引擎自己的加载页已经压进场景栈（`EngineEvent.LoadingPage`）。
+     *
+     * 交互游玩走原版场景栈（`LoadingScene → GameScene → EndingScene`），装载完成前画面由
+     * 引擎自己画加载页，Compose 这层只需要在 `LoadingPage` 到达前盖一层遮罩；
+     * 原生路径不会回报 `Started`（那是离线导出专用的时长事件），所以遮罩的撤除条件
+     * 不能只看 `started`，否则会永远停在「正在加载谱面…」。
+     */
+    var shell by mutableStateOf(false)
     var info by mutableStateOf<EngineEvent.Loaded?>(null)
     var state by mutableStateOf(PlayState())
     var time by mutableStateOf(0f)
@@ -80,6 +89,7 @@ class PlaySession {
     fun reset() {
         loading = false
         started = false
+        shell = false
         info = null
         state = PlayState()
         time = 0f
