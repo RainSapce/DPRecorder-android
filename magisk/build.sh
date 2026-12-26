@@ -31,7 +31,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
                 mode = (mode | 0o111) & ~0o022
             info.external_attr = mode << 16
             with open(path, "rb") as f:
-                z.writestr(info, f.read())
+                data = f.read()
+            # Windows 检出可能带 CRLF，刷进 Magisk 的 shell 脚本必须是 LF。
+            if rel.endswith(".sh") or rel == "system/bin/dpr":
+                data = data.replace(b"\r\n", b"\n")
+            z.writestr(info, data)
 PY
 
 echo "built: $ZIP"

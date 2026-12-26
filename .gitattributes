@@ -1,0 +1,4 @@
+# Magisk 模块脚本在 Android /system/bin/sh 下运行，必须是 LF 行尾。
+*.sh text eol=lf
+magisk/dpr-cli/system/bin/dpr text eol=lf
+magisk/dpr-cli/module.prop text eol=lf
