@@ -64,10 +64,19 @@ object RenderConfigData {
     /** 配置结构版本：2 = 清掉早期调试留下的 6 秒结束时间。 */
     private const val KEY_SCHEMA = "schema"
 
-    // 定位为纯 1080P60 自动渲染工具：其余档位不再出现在渲染页 / 导出弹窗。
-    // 这两个键仍保留在配置里（隐藏槽位），供批量页与导出规格读取固定值。
-    private val resolutions = listOf("1920x1080")
-    private val fpsOptions = listOf("60")
+    // 导出分辨率 / 帧率由「导出参数」弹窗（渲染页 / 批量页点渲染时弹出）自由填写：
+    // 留空走默认 1920x1080 @ 60FPS。两个槽位仍存在配置里（渲染页参数列表不展示），
+    // 供导出规格、批量页与引擎配置读取。
+    const val DEFAULT_RESOLUTION = "1920x1080"
+    const val DEFAULT_FPS = "60"
+    const val MAX_EXPORT_WIDTH = 7680
+    const val MAX_EXPORT_HEIGHT = 4320
+    const val MAX_EXPORT_FPS = 240
+
+    /** 导出规格：分辨率 `width x height` + 帧率 `fps`。 */
+    data class ExportFormat(val width: Int, val height: Int, val fps: Int) {
+        val resolution: String get() = "${width}x$height"
+    }
     private val antiAliasingOptions = listOf("关", "FXAA (快速近似)", "2x多重采样", "4x多重采样", "8x多重采样", "16x多重采样")
     private val encoderOptions = listOf("兼容 - AVC/H.264", "高压缩 - HEVC/H.265", "快速 - MPEG4 (不推荐)")
     private val challengeColors = listOf("白", "绿", "蓝", "红", "金", "彩")
@@ -415,12 +424,14 @@ object RenderConfigData {
     )
 
     /**
-     * 不再展示在 UI 上，但批量页 / 导出规格仍要读的固定槽位。
+     * 不在渲染页参数列表里单独成行、但批量页 / 导出规格仍要读的槽位：
+     * 由「导出参数」弹窗读写（`RenderConfigData.exportFormat()` / `setExportFormat()`）。
+     * 类型是文本，弹窗里可以填任意合法分辨率 / 帧率，不再限制成固定档位。
      * 放进 [allFields] 是为了让 [get] 与 [toEngineJson] 的正常路径不用特判。
      */
     private val fixedFields = listOf(
-        FieldDef.opt("resolution", "分辨率", resolutions, "1920x1080"),
-        FieldDef.opt("fps", "FPS", fpsOptions, "60"),
+        FieldDef.text("resolution", "分辨率", DEFAULT_RESOLUTION),
+        FieldDef.text("fps", "FPS", DEFAULT_FPS),
     )
 
     /** 不单独成行、只在齿轮弹窗里编辑的字段（调试文本的逗号名单）。 */
@@ -530,9 +541,10 @@ object RenderConfigData {
                 }
             }
         }
-        // 老配置里可能存着 4K/120fps 等已移除的档位；隐藏槽位一律回到固定值。
-        values["resolution"] = "1920x1080"
-        values["fps"] = "60"
+        // 老配置里可能存着桌面端留下的 4K/120fps 档位或空串：统一规整成合法值，
+        // 非法 / 留空回退默认 1080P60（不强制覆盖用户选过的合法分辨率 / 帧率）。
+        values["resolution"] = normalizeResolution(values["resolution"]?.toString())
+        values["fps"] = normalizeFps(values["fps"]?.toString())
         // v3 迁移：早期调试时把「渲染结束时间」写成了 6 秒并持久化了，导致导出只有 6 秒。
         //
         // v2 那次只把内存里的值清了、却顺手把 schema 标成了 2，JSON 里的 6 还留在盘上；
@@ -582,6 +594,72 @@ object RenderConfigData {
 
     fun set(key: String, value: Any) {
         values[key] = value
+    }
+
+    /**
+     * 解析分辨率文本：`1920x1080`（分隔符兼容 `X` / `×`，忽略首尾空白）。
+     * 返回原始 `(宽, 高)`；格式不对、不是整数或超出 `[64, 7680] x [64, 4320]` 时返回 null。
+     * 这里**不**校验奇偶：弹窗据此区分「格式错」和「奇数宽高」并给出不同提示。
+     */
+    fun parseResolution(text: String?): Pair<Int, Int>? {
+        val s = text?.trim().orEmpty()
+        if (s.isEmpty()) return null
+        val parts = s.split('x', 'X', '×')
+        if (parts.size != 2) return null
+        val w = parts[0].trim().toIntOrNull() ?: return null
+        val h = parts[1].trim().toIntOrNull() ?: return null
+        if (w < 64 || h < 64 || w > MAX_EXPORT_WIDTH || h > MAX_EXPORT_HEIGHT) return null
+        return w to h
+    }
+
+    /** 解析帧率文本（整数 FPS，1..[MAX_EXPORT_FPS]）；留空 / 非法返回 null。 */
+    fun parseFps(text: String?): Int? {
+        val s = text?.trim().orEmpty()
+        if (s.isEmpty()) return null
+        val v = s.toIntOrNull() ?: return null
+        return if (v in 1..MAX_EXPORT_FPS) v else null
+    }
+
+    /** 分辨率规整成 `WxH`：宽高向下对齐到偶数（YUV420），留空 / 非法回退默认 1920x1080。 */
+    fun normalizeResolution(text: String?): String {
+        val p = parseResolution(text) ?: return DEFAULT_RESOLUTION
+        return "${p.first and -2}x${p.second and -2}"
+    }
+
+    /** 帧率规整成整数文本，留空 / 非法回退默认 60。 */
+    fun normalizeFps(text: String?): String = (parseFps(text) ?: 60).toString()
+
+    /**
+     * 解析「导出参数」弹窗里用户填的两个输入框：
+     * 留空走默认 `1920x1080` / `60`；填了但非法（格式错、奇数宽高、超范围、非整数帧率）
+     * 返回 null，由弹窗标红提示、不关闭。
+     */
+    fun parseExportFormat(resText: String?, fpsText: String?): ExportFormat? {
+        val r = resText?.trim().orEmpty()
+        val f = fpsText?.trim().orEmpty()
+        val (w, h) = if (r.isEmpty()) {
+            1920 to 1080
+        } else {
+            val p = parseResolution(r) ?: return null
+            if (p.first % 2 != 0 || p.second % 2 != 0) return null
+            p
+        }
+        val fps = if (f.isEmpty()) 60 else parseFps(f) ?: return null
+        return ExportFormat(w, h, fps)
+    }
+
+    /** 当前配置里的导出规格（读 `resolution` / `fps` 槽位；非法或留空回退 1080P60）。 */
+    fun exportFormat(): ExportFormat {
+        val (w, h) = parseResolution(values["resolution"]?.toString()) ?: (1920 to 1080)
+        val fps = parseFps(values["fps"]?.toString()) ?: 60
+        return ExportFormat((w and -2).coerceAtLeast(64), (h and -2).coerceAtLeast(64), fps)
+    }
+
+    /** 写入导出规格并落盘（弹窗确认时调用）。 */
+    fun setExportFormat(context: Context, format: ExportFormat) {
+        values["resolution"] = format.resolution
+        values["fps"] = format.fps.toString()
+        save(context)
     }
 
     /** 生成引擎 `Config` JSON。UI 槽位键做一次换算，颜色字符串换成 [r,g,b]。 */
@@ -645,23 +723,18 @@ object RenderConfigData {
         val origDiffText = values["info.difficulty"]?.toString().orEmpty()
         if (origDiffText.isNotEmpty() && diffText == origDiffText) out.put("difficulty", "")
 
-        // 换算类字段
-        val res = values["resolution"] as? String
-        if (!res.isNullOrBlank()) {
-            val parts = res.split("x", "X", "×")
-            if (parts.size == 2) {
-                val w = parts[0].toIntOrNull()
-                val h = parts[1].toIntOrNull()
-                if (w != null && h != null && w > 0 && h > 0) {
-                    val ar = w.toFloat() / h
-                    out.put("aspectRatio", ar.toDouble())
-                    out.put("resolution", JSONArray().put(w).put(h))
-                }
-            }
+        // 换算类字段：导出弹窗选的分辨率同时决定引擎的 `aspectRatio`（整条成片的
+        // 宽高比与布局）；填了合法分辨率时以它为准，留空 / 非法才回退参数区的「宽 : 高」。
+        val res = parseResolution(values["resolution"]?.toString())
+        if (res != null) {
+            val (w, h) = res.first.and(-2) to res.second.and(-2)
+            out.put("aspectRatio", (w.toFloat() / h).toDouble())
+            out.put("resolution", JSONArray().put(w).put(h))
+        } else {
+            val aw = (values["aspectWidth"] as? Number)?.toFloat() ?: 16f
+            val ah = (values["aspectHeight"] as? Number)?.toFloat() ?: 9f
+            if (ah != 0f) out.put("aspectRatio", (aw / ah).toDouble())
         }
-        val aw = (values["aspectWidth"] as? Number)?.toFloat() ?: 16f
-        val ah = (values["aspectHeight"] as? Number)?.toFloat() ?: 9f
-        if (ah != 0f) out.put("aspectRatio", (aw / ah).toDouble())
 
         when (values["antiAliasing"] as? String) {
             "关" -> { out.put("sampleCount", 1); out.put("fxaa", false) }
