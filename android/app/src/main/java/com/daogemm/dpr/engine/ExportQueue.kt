@@ -359,7 +359,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
     }
 
     /**
-     * 收尾：把谱面音乐混进无声视频，再写进相册。
+     * 收尾：把谱面音乐混进无声视频，再写到 /sdcard/DPRecorder/out。
      *
      * 全程在 IO 线程上跑（ffmpeg 子进程 + 一次整文件拷贝）。
      */
