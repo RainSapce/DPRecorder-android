@@ -1,20 +1,16 @@
 # DPRecorder Android CLI
 
-对齐桌面端 `DPR/src-tauri/src/cli.rs` 的命令行渲染入口：**不需要 root，也不需要 Magisk**。
+对齐桌面端 `DPR/src-tauri/src/cli.rs` 的命令行渲染入口：**不需要 Magisk，也不改系统分区**。
 `dpr` 只是一个 POSIX sh 脚本，通过 `am broadcast` 把谱面交给已安装的 DPRecorder 应用，
 复用应用内的导出队列（验谱面 → 离屏渲染 → 编码 → 混音 → 落盘）。
 
+> **权限前提**：`am broadcast` 需要 `adb shell` 或 root 权限；普通 Termux 应用 UID 无此权限，
+> 直接运行会报权限错误（R27）。另外 Android 10+ 限制后台 Activity 启动，进程被杀后
+> 请先手动打开一次 DPRecorder，再执行命令。
+
 ## 安装（任选一种）
 
-1. **Termux（无需 root）**
-
-   ```sh
-   unzip DPRecorder-cli.zip -d ~/dpr-cli
-   sh ~/dpr-cli/install.sh --termux
-   dpr --help
-   ```
-
-2. **adb shell / 已 root 但没装 Magisk（无需改系统分区）**
+1. **adb shell / 已 root 但没装 Magisk（无需改系统分区）**
 
    ```sh
    unzip DPRecorder-cli.zip -d /data/local/tmp/dpr-cli
@@ -25,7 +21,7 @@
 
    也可以不安装，直接 `sh /data/local/tmp/dpr-cli/dpr --render --input ...` 运行。
 
-3. **Magisk / KernelSU / APatch（可选）**
+2. **Magisk / KernelSU / APatch（可选）**
 
    刷入 `DPRecorder-cli-magisk.zip`（由本目录 `cli/build.sh` 打包，元数据在 `cli/magisk/`），
    模块会把同一个 `cli/dpr` 挂载到 `/system/bin/dpr`，全局可直接调用 `dpr`，重启后依然生效。

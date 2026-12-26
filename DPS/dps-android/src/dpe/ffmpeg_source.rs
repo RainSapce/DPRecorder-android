@@ -41,8 +41,8 @@ impl Drop for ChildGuard {
 }
 
 /// 带硬超时的 `Command::output()` 等价物：worker 线程读 stdout/stderr，主线程按超时回收子进程。
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process::Output> {
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<std::process::Output> {
+    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let pid = child.id() as i32;
     let (tx, rx) = mpsc::channel();
     let worker = thread::spawn(move || {
@@ -186,7 +186,7 @@ impl VideoSource for FfmpegSource {
                     // 末尾不足一帧的残片直接丢掉：`-t` 截出来的最后一帧本来就可能只写了一半。
                     Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
                     Err(err) => {
-                        let _ = tx.send(Err(err));
+                        let _ = tx.send(Err(err.into()));
                         break;
                     }
                 }

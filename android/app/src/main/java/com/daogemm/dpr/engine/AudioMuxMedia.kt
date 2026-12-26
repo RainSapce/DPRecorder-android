@@ -82,21 +82,16 @@ object AudioMuxMedia {
         val mix = FloatArray(totalFrames * CHANNELS)
 
         // 音乐：正偏移 seek 到对应位置；负偏移前面补静音。
+        // 两条轨道分别在独立函数里解码 + 边重采样边混入，避免「整段解码 PCM + 整份重采样 PCM +
+        // 整份混音 PCM」同时驻留导致长谱面 OOM（R05）。
         if (music != null && music.isFile) {
             val seekUs = if (startSec > 0) (startSec * 1_000_000).toLong() else 0L
             val leadFrames = if (startSec < 0) (-startSec * RATE).roundToInt() else 0
-            val decoded = decodeAudio(music, seekUs, durationSec) ?: throw IllegalStateException("音乐解码失败")
-            val pcm = resample(decoded, RATE, CHANNELS)
-            val gain = volume.coerceIn(0f, 1f)
-            val n = min(pcm.size, max(0, totalFrames - leadFrames) * CHANNELS)
-            for (i in 0 until n) mix[leadFrames * CHANNELS + i] += pcm[i] * gain
+            mixTrack(music, seekUs, durationSec, totalFrames, leadFrames, volume.coerceIn(0f, 1f), mix)
         }
         // 打击音：时间轴与画面完全对齐，不 seek，从第 0 帧开始铺。
         if (sfx != null && sfx.isFile && sfx.length() > 44) {
-            val decoded = decodeAudio(sfx, 0L, durationSec) ?: throw IllegalStateException("打击音解码失败")
-            val pcm = resample(decoded, RATE, CHANNELS)
-            val n = min(pcm.size, mix.size)
-            for (i in 0 until n) mix[i] += pcm[i]
+            mixTrack(sfx, 0L, durationSec, totalFrames, 0, 1f, mix)
         }
 
         // 视频流拷贝 + AAC 音频写进同一个 MP4。
@@ -229,27 +224,38 @@ object AudioMuxMedia {
         }
     }
 
-    /** 线性插值重采样到 48kHz / 立体声。 */
-    private fun resample(src: Pcm, dstRate: Int, dstCh: Int): FloatArray {
-        if (src.data.isEmpty() || src.rate <= 0 || src.channels <= 0) return FloatArray(0)
-        if (src.rate == dstRate && src.channels == dstCh) return src.data
-        val srcFrames = src.data.size / src.channels
-        val ratio = src.rate.toDouble() / dstRate
-        val dstFrames = max(1, (srcFrames / ratio).roundToInt())
-        val out = FloatArray(dstFrames * dstCh)
+    /**
+     * 解码一条音轨并直接线性插值重采样混入 [mix]，不生成第二份完整重采样数组（R05）。
+     * 解码数组随函数返回即可回收，使峰值内存约为「混音缓冲 + 单轨解码 PCM」。
+     */
+    private fun mixTrack(
+        file: File,
+        seekUs: Long,
+        durationUs: Double,
+        totalFrames: Int,
+        leadFrames: Int,
+        gain: Float,
+        mix: FloatArray,
+    ) {
+        val decoded = decodeAudio(file, seekUs, durationUs)
+            ?: throw IllegalStateException("音频解码失败：${file.name}")
+        val src = decoded.data
+        if (src.isEmpty() || decoded.rate <= 0 || decoded.channels <= 0) return
+        val srcFrames = src.size / decoded.channels
+        val dstFrames = min(srcFrames * RATE / decoded.rate, max(0, totalFrames - leadFrames))
+        val ratio = decoded.rate.toDouble() / RATE
         for (i in 0 until dstFrames) {
             val pos = i * ratio
             val f0 = min(pos.toInt(), srcFrames - 1)
             val f1 = min(f0 + 1, srcFrames - 1)
             val frac = (pos - f0).toFloat()
-            for (c in 0 until dstCh) {
-                val sc = min(c, src.channels - 1)
-                val a = src.data[f0 * src.channels + sc]
-                val b = src.data[f1 * src.channels + sc]
-                out[i * dstCh + c] = a + (b - a) * frac
+            for (c in 0 until CHANNELS) {
+                val sc = min(c, decoded.channels - 1)
+                val a = src[f0 * decoded.channels + sc]
+                val b = src[f1 * decoded.channels + sc]
+                mix[(leadFrames + i) * CHANNELS + c] += (a + (b - a) * frac) * gain
             }
         }
-        return out
     }
 
     /** 视频流拷贝 + 把混好的 PCM 编成 AAC，一起写进 MP4。 */
