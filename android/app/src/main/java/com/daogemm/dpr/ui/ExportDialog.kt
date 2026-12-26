@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -147,6 +150,17 @@ fun RenderTaskStrip(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
+                // 排队中与任务页同一套图标：对齐桌面端 TasksView 的 `statusIcon`
+                // （pending → mdi-timer-sand），这里画沙漏再配文字，一眼能认出是排队而不是渲染中。
+                if (task.status == ExportStatus.QUEUED) {
+                    Icon(
+                        Icons.Outlined.HourglassEmpty,
+                        contentDescription = "排队中",
+                        tint = Phi.Accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                }
                 Text(
                     when {
                         task.muxing -> "合并音频"
