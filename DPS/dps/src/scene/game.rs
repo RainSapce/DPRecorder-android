@@ -3416,21 +3416,32 @@ impl Scene for GameScene {
         self.bad_notes.retain(|dummy| dummy.render(res));
         // 粒子按 `dt` 老化。导出时不能用墙钟：导出连渲几十帧不等 vsync，渲得比实时快，
         // 墙钟 dt 就会小于视频帧步长，打击特效在成片里消散得比正常播放慢一截。
-        // 改用相邻两帧的谱面时间差，正好是 `1/fps`，与视频时间一致。
+        // 导出循环开渲前写入了 `export_frame_dt = 1/fps`，直接用固定帧步长：与视频帧率
+        // 严格一致，不受 `res.time` 偶发跳变（暂停/恢复、跳帧）影响；万一没写入才退回
+        // 用相邻两帧的谱面时间差。
         let dt = if res.export_target.is_some() {
             let prev = std::mem::replace(&mut self.export_prev_time, Some(res.time));
-            (res.time - prev.unwrap_or(res.time)).clamp(0., 0.2) as f32
+            let step = res.export_frame_dt;
+            if step > 0. {
+                step.clamp(0., 0.2)
+            } else {
+                (res.time - prev.unwrap_or(res.time)).clamp(0., 0.2) as f32
+            }
         } else {
             let t = tm.real_time();
             (t - std::mem::replace(&mut self.last_update_time, t)) as f32
         };
-        // 导出 + 非拖影 + 2K 以上：不把粒子画进 `chart_target`（多重采样 FBO / 附加着色器
-        // 乒乓缓冲会在帧末换面，刚画进去的粒子会被当成「上一帧」换掉）。等整帧 blit 进
-        // 导出 FBO 之后直接补画进导出 FBO；1080P 及以下保持原路径。
-        let high_res_export = exporting
-            && !trail
-            && res.export_target.map(|t| t.texture.height() >= 1440.0).unwrap_or(false);
-        let deferred_particle_dt = if res.config.particle && high_res_export {
+        // 导出时打击特效不再画进 `chart_target`，统一等整帧 blit 进导出 FBO 之后直接补画
+        // 上去（见下面 `deferred_particle_dt`）。以前只对 2K+ 这么做：粒子画进 `chart_target`
+        // 后要经过附加着色器 / FXAA 的乒乓换面、多重采样解析与逐帧缓冲切换，1080P 走这套
+        // 路径时粒子帧容易与视频帧错位（成片里只有打击特效显得掉帧/缺帧）；直接画到导出
+        // FBO 上，每一帧的打击特效都由当帧固定 `dt` 推进后画出、且不受离屏管线影响。
+        // 拖影 / 鬼影（累积模式）仍走 `keep_target`：粒子要参与残影累积，不能绕过 blit。
+        let deferred_particle_dt = if res.config.particle
+            && exporting
+            && !accumulate
+            && self.rizline.is_none()
+        {
             Some(dt)
         } else {
             if res.config.particle && self.rizline.is_none() {
@@ -3733,7 +3744,8 @@ impl Scene for GameScene {
                 crate::diag!("export blit FAILED: chart {cw}x{ch} -> export {ew}x{eh}");
             }
         }
-        // 2K 以上导出：谱面整帧已经 blit 进导出 FBO，这里把打击特效直接补画到导出 FBO。
+        // 导出：谱面整帧已经 blit 进导出 FBO，这里把打击特效直接补画到导出 FBO
+        // （所有导出分辨率都走这里；拖影 / 鬼影已在上面随累积帧一起 blit）。
         if let Some(dt) = deferred_particle_dt {
             if let Some(export) = self.res.export_target {
                 set_camera(&Camera2D {
@@ -3745,7 +3757,7 @@ impl Scene for GameScene {
                 });
                 self.gl.quad_gl.render_pass(Some(export.render_pass));
                 if self.res.time < 0.02 {
-                    crate::diag!("export particle pass: t={:.3} live={}", self.res.time, self.res.emitter.live_count());
+                    crate::diag!("export particle pass: t={:.3} dt={:.5} live={}", self.res.time, dt, self.res.emitter.live_count());
                 }
                 self.res.emitter.draw(dt);
                 self.res.draw_milthm_scatter(dt);
