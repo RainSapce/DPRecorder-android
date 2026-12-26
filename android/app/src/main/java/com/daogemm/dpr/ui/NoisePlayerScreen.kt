@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,13 +67,12 @@ fun NoisePlayerScreen(onTab: (String) -> Unit) {
     var progress by remember { mutableStateOf<String?>(null) }
     var outputs by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
 
-    val outputDir = remember {
-        java.io.File(context.getExternalFilesDir(null) ?: context.filesDir, "dpe/noise")
-    }
+    val storage = rememberStorageGate()
+    storage.onDenied = { message = it }
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.filter { it.name.endsWith(".pez", true) }
+            DprPaths.outDir.listFiles()?.filter { it.isFile && it.name.endsWith(".pez", true) }
                 ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
@@ -110,57 +111,59 @@ fun NoisePlayerScreen(onTab: (String) -> Unit) {
             return
         }
         if (busy) return
-        busy = true
-        message = null
-        progress = "正在抽帧…"
-        scope.launch {
-            // 采样密度 → 横向格数：与桌面端 `densityPct` 同义（相对最细可取的网格的百分比）
-            val metaObj = meta?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-            val srcW = metaObj?.optInt("width")?.takeIf { it > 0 } ?: 640
-            val densityPct = density.toFloatOrNull()?.coerceIn(1f, 100f) ?: 50f
+        storage.run { dir ->
+            busy = true
+            message = null
+            progress = "正在抽帧…"
+            scope.launch {
+                // 采样密度 → 横向格数：与桌面端 `densityPct` 同义（相对最细可取的网格的百分比）
+                val metaObj = meta?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                val srcW = metaObj?.optInt("width")?.takeIf { it > 0 } ?: 640
+                val densityPct = density.toFloatOrNull()?.coerceIn(1f, 100f) ?: 50f
 
-            // 轮询进度：抽帧是长任务，界面得看见动
-            val poller = launch {
-                while (true) {
-                    val p = runCatching { NativeEngine.noiseProgress() }.getOrNull()
-                    val o = p?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-                    if (o != null) {
-                        progress = "阶段 ${o.optString("stage")}  ${o.optLong("frame")}/${o.optLong("frames")}"
+                // 轮询进度：抽帧是长任务，界面得看见动
+                val poller = launch {
+                    while (true) {
+                        val p = runCatching { NativeEngine.noiseProgress() }.getOrNull()
+                        val o = p?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                        if (o != null) {
+                            progress = "阶段 ${o.optString("stage")}  ${o.optLong("frame")}/${o.optLong("frames")}"
+                        }
+                        kotlinx.coroutines.delay(400)
                     }
-                    kotlinx.coroutines.delay(400)
                 }
-            }
 
-            val result = withContext(Dispatchers.IO) {
-                val ffmpegPath = com.daogemm.dpr.engine.Ffmpeg.ensure(context)
-                if (ffmpegPath == null) return@withContext null
-                runCatching {
-                    NativeEngine.convertVideoNoise(
-                        video = path,
-                        outputDir = outputDir.absolutePath,
-                        cols = (srcW * densityPct / 100f).toInt().coerceIn(2, 256),
-                        rows = 0,
-                        rate = rate.toFloatOrNull() ?: 8f,
-                        start = start.toFloatOrNull() ?: 0f,
-                        end = end.toFloatOrNull() ?: 0f,
-                        tolerance = tolerance.toIntOrNull() ?: 6,
-                        keepAudio = keepAudio,
-                        aspect = aspectToRatio(aspect),
-                        name = name.ifBlank { "" },
-                        ffmpeg = ffmpegPath,
-                    )
-                }.getOrNull()
+                val result = withContext(Dispatchers.IO) {
+                    val ffmpegPath = com.daogemm.dpr.engine.Ffmpeg.ensure(context)
+                    if (ffmpegPath == null) return@withContext null
+                    runCatching {
+                        NativeEngine.convertVideoNoise(
+                            video = path,
+                            outputDir = dir.absolutePath,
+                            cols = (srcW * densityPct / 100f).toInt().coerceIn(2, 256),
+                            rows = 0,
+                            rate = rate.toFloatOrNull() ?: 8f,
+                            start = start.toFloatOrNull() ?: 0f,
+                            end = end.toFloatOrNull() ?: 0f,
+                            tolerance = tolerance.toIntOrNull() ?: 6,
+                            keepAudio = keepAudio,
+                            aspect = aspectToRatio(aspect),
+                            name = name.ifBlank { "" },
+                            ffmpeg = ffmpegPath,
+                        )
+                    }.getOrNull()
+                }
+                poller.cancel()
+                busy = false
+                progress = null
+                val o = result?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                message = when {
+                    o == null -> "生成失败（native 调用异常）"
+                    o.has("error") -> "生成失败：${o.optString("error").take(140)}"
+                    else -> "已生成 ${o.optString("file").substringAfterLast('/')}（${o.optInt("entries")} 条目 / ${o.optInt("frames")} 帧）→ ${DprPaths.DISPLAY_OUT}"
+                }
+                refreshOutputs()
             }
-            poller.cancel()
-            busy = false
-            progress = null
-            val o = result?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-            message = when {
-                o == null -> "生成失败"
-                o.has("error") -> "生成失败：${o.optString("error").take(140)}"
-                else -> "已生成 ${o.optString("file").substringAfterLast('/')}（${o.optInt("entries")} 条目 / ${o.optInt("frames")} 帧）"
-            }
-            refreshOutputs()
         }
     }
 
@@ -275,10 +278,10 @@ fun NoisePlayerScreen(onTab: (String) -> Unit) {
             }
 
             // ── 输出 ──
-            DprGroup("输出") {
+            DprGroup("输出 · ${DprPaths.DISPLAY_OUT}") {
                 if (outputs.isEmpty()) {
                     Text(
-                        "生成过的噪域谱面会出现在这里",
+                        "生成过的噪域谱面会出现在 ${DprPaths.DISPLAY_OUT}",
                         color = Phi.TextTertiary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),

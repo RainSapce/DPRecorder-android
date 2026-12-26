@@ -113,7 +113,10 @@ fun TasksScreen(
     fun openOutput(task: ExportTask) {
         if (task.outputUri.isBlank()) return
         runCatching {
-            val uri = android.net.Uri.parse(task.outputUri)
+            var uri = android.net.Uri.parse(task.outputUri)
+            if (uri.scheme == "file") {
+                uri = com.daogemm.dpr.storage.DprPaths.scan(context, java.io.File(uri.path!!), "video/mp4") ?: uri
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "video/mp4")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -272,7 +275,12 @@ fun TasksScreen(
             else {
                 append("状态：${statusLabel(task)}\n")
                 append("谱面：${task.chart.path}\n")
-                if (task.outputUri.isNotBlank()) append("输出：${task.outputUri}\n")
+                if (task.outputUri.isNotBlank()) {
+                    val o = android.net.Uri.parse(task.outputUri)
+                    val out = if (o.scheme == "file") com.daogemm.dpr.storage.DprPaths.displayPath(java.io.File(o.path!!))
+                    else task.outputUri
+                    append("输出：$out\n")
+                }
                 if (task.total > 0) append("帧数：${task.frame}/${task.total}\n")
                 append("\n（安卓端没有保留渲染过程的完整日志，这里只显示失败原因与任务信息）")
             }

@@ -35,8 +35,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,13 +71,12 @@ fun RiztimeMergeScreen(onTab: (String) -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
 
-    val outputDir = remember {
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DPRecorder/Riztime合并")
-    }
+    val storage = rememberStorageGate()
+    storage.onDenied = { message = it }
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.filter { it.isFile && it.name.endsWith(".pez", ignoreCase = true) }
+            DprPaths.outDir.listFiles()?.filter { it.isFile && it.name.endsWith(".pez", ignoreCase = true) }
                 ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
@@ -131,7 +131,7 @@ fun RiztimeMergeScreen(onTab: (String) -> Unit) {
         if (uri != null) probeFile(uri)
     }
 
-    fun doMerge() {
+    fun merge() {
         val rz = rizlinePath
         val pg = phigrosPath
         if (rz == null || pg == null) {
@@ -139,55 +139,40 @@ fun RiztimeMergeScreen(onTab: (String) -> Unit) {
             return
         }
         if (busy) return
-        saveOptions()
-        busy = true
-        message = null
-        scope.launch {
-            val off = offset.trim().toDoubleOrNull() ?: 0.0
-            val raw = withContext(Dispatchers.IO) {
-                runCatching {
-                    NativeEngine.riztimeMerge(
-                        rizlinePath = rz,
-                        phigrosPath = pg,
-                        offset = off.toFloat(),
-                        nonRiztimeBg = nonRiztimeBg,
-                        noteOutline = noteOutline,
-                        outputDir = outputDir.absolutePath,
-                    )
-                }.getOrNull()
+        storage.run { dir ->
+            saveOptions()
+            busy = true
+            message = null
+            scope.launch {
+                val off = offset.trim().toDoubleOrNull() ?: 0.0
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        NativeEngine.riztimeMerge(
+                            rizlinePath = rz,
+                            phigrosPath = pg,
+                            offset = off.toFloat(),
+                            nonRiztimeBg = nonRiztimeBg,
+                            noteOutline = noteOutline,
+                            outputDir = dir.absolutePath,
+                        )
+                    }.getOrNull()
+                }
+                busy = false
+                val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (raw == null) {
+                    message = "合并失败（native 调用异常）"
+                    return@launch
+                }
+                if (o?.has("error") == true) {
+                    message = "合并失败：${o.optString("error").take(160)}"
+                    return@launch
+                }
+                val notes = o?.optInt("notes", 0) ?: 0
+                val path = o?.optString("path").orEmpty()
+                message = "已生成谱面包（$notes 个音符）：${path.substringAfterLast('/')} → ${DprPaths.DISPLAY_OUT}"
+                refreshOutputs()
             }
-            busy = false
-            val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-            if (raw == null) {
-                message = "合并失败"
-                return@launch
-            }
-            if (o?.has("error") == true) {
-                message = "合并失败：${o.optString("error").take(160)}"
-                return@launch
-            }
-            val notes = o?.optInt("notes", 0) ?: 0
-            val path = o?.optString("path").orEmpty()
-            message = "已生成谱面包（$notes 个音符）：${path.substringAfterLast('/')}"
-            refreshOutputs()
         }
-    }
-
-    val writePermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) doMerge() else message = "需要存储权限才能把谱面写到 Downloads"
-    }
-
-    fun merge() {
-        if (rizlinePath == null || phigrosPath == null) {
-            message = "需要同时导入一张 Rizline 谱面和一张 Phigros 谱面"
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.WRITE_EXTERNAL_STORAGE,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) doMerge() else writePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 
     fun probeTitle(probe: JSONObject?, fallback: String): String {
@@ -328,10 +313,10 @@ fun RiztimeMergeScreen(onTab: (String) -> Unit) {
                 DprHint("偏移正值让挑战整体后移，负值相反。非 Riztime 背景色：关闭时非 Riztime 时段退回谱面原背景（虚化曲绘）。按键描边：输出谱面包自带按键描边设置，关闭则不写入。")
             }
 
-            DprGroup("输出文件") {
+            DprGroup("输出文件 · ${DprPaths.DISPLAY_OUT}") {
                 if (outputs.isEmpty()) {
                     Text(
-                        "合并后的谱面包（.Riztime.pez）会出现在这里",
+                        "合并后的谱面包（.Riztime.pez）会出现在 ${DprPaths.DISPLAY_OUT}",
                         color = Phi.TextCaption,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -353,7 +338,7 @@ fun RiztimeMergeScreen(onTab: (String) -> Unit) {
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    "Downloads/DPRecorder/Riztime合并",
+                                    DprPaths.DISPLAY_OUT,
                                     color = Phi.TextCaption,
                                     fontSize = 11.sp,
                                     maxLines = 1,

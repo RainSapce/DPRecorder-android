@@ -29,6 +29,7 @@ import com.daogemm.dpr.engine.ExportQueue
 import com.daogemm.dpr.engine.ExportSpec
 import com.daogemm.dpr.engine.PlayState
 import com.daogemm.dpr.settings.GameSettings
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,6 +130,22 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
                 "DPR-CFG",
                 RenderConfigData.toEngineJson(JSONObject(GameSettings.load(context).toConfigJson())),
             )
+        }
+    }
+
+    // 统一存储权限：首次进入任一工具页时申请一次「所有文件访问权限」，
+    // 之后各页写入前也会通过 StorageGate 复核，失败时给出明确原因。
+    val storage = rememberStorageGate()
+    var askedStorage by remember { mutableStateOf(false) }
+    LaunchedEffect(route) {
+        if (askedStorage || storage.hasAccess()) return@LaunchedEffect
+        if (route in setOf(
+                Route.ChartMod, Route.NoisePlayer, Route.MalodyImport,
+                Route.ScoreCalc, Route.BerryImport, Route.PjskImport, Route.RiztimeMerge,
+            )
+        ) {
+            askedStorage = true
+            storage.run { }
         }
     }
 

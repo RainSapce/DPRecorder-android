@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.engine.AppendantStore
 import com.daogemm.dpr.settings.GameSettings
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +75,8 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
     val dataRoot = remember {
         context.getExternalFilesDir(null)?.absolutePath ?: context.filesDir.absolutePath
     }
+    val storage = rememberStorageGate()
+    var storageGranted by remember { mutableStateOf(storage.hasAccess()) }
 
     // ── 资源包（appendant）列表 ──
     val scope = rememberCoroutineScope()
@@ -405,6 +409,33 @@ fun SettingsScreen(onBack: () -> Unit, onTab: (String) -> Unit) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     DprHint("支持 appendant.outline / official / old / retri / rr / milthm（皮肤包）与 lava / spas / qzk / cp / message（演出包）。导入后皮肤在「渲染 → 资源包 → 资源包路径」里选，演出包按谱面自动取用；演出贴图是启动时缓存的，换包后重启应用生效。")
                     DprHint("也可以直接把 zip 拷到 $dataRoot/appendant，文件名必须是 appendant.<名字>.zip。")
+                }
+            }
+
+            // ── 输出目录与存储权限 ──
+            DprPlainGroup(title = "输出与存储权限") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "所有转谱 / 分数计算器 / 谱面修改 / 导出视频的统一输出目录：",
+                            color = Phi.Text, fontSize = 13.sp,
+                        )
+                        Text(
+                            DprPaths.DISPLAY_OUT,
+                            color = Phi.Accent, fontSize = 13.sp,
+                        )
+                        Text(
+                            if (storageGranted) "所有文件访问权限：已授予" else "所有文件访问权限：未授予（写入前会自动申请）",
+                            color = if (storageGranted) Phi.TextSecondary else Phi.Error, fontSize = 12.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    DprButton(if (storageGranted) "重新授权" else "授予权限", {
+                        storage.run { storageGranted = true }
+                    })
                 }
             }
 

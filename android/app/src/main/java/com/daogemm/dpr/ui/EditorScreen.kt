@@ -67,6 +67,8 @@ import com.daogemm.dpr.editor.MediaImport
 import com.daogemm.dpr.editor.TRACK_CHART
 import com.daogemm.dpr.editor.TRACK_COVER
 import com.daogemm.dpr.editor.TRACK_MUSIC
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -94,9 +96,11 @@ fun EditorScreen(draftId: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val baseDir = remember { context.getExternalFilesDir(null) ?: context.filesDir }
     val repo = remember { DraftRepository(baseDir) }
+    val storage = rememberStorageGate()
 
     var draft by remember { mutableStateOf<EditorDraft?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    storage.onDenied = { status = it }
     var duration by remember { mutableStateOf(0.0) }
     var selected by remember { mutableStateOf<String?>(TRACK_MUSIC) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
@@ -134,14 +138,16 @@ fun EditorScreen(draftId: String, onClose: () -> Unit) {
             status = status,
             onClose = onClose,
             onExport = {
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { EditorExport.export(current, File(baseDir, "dpe/editor/export")) }
+                storage.run { dir ->
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { EditorExport.export(current, dir) }
+                        }
+                        status = result.fold(
+                            onSuccess = { "已导出：${it.name} → ${DprPaths.DISPLAY_OUT}" },
+                            onFailure = { it.message ?: "导出失败" },
+                        )
                     }
-                    status = result.fold(
-                        onSuccess = { "已导出：${it.name}" },
-                        onFailure = { it.message ?: "导出失败" },
-                    )
                 }
             },
         )

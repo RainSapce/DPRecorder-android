@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,7 +57,7 @@ import kotlin.math.roundToInt
 fun ScoreCalcScreen(onTab: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val outputDir = remember { File(context.getExternalFilesDir(null) ?: context.filesDir, "dpe/score") }
+    val storage = rememberStorageGate()
 
     var inputPath by remember { mutableStateOf<String?>(null) }
     var infoName by remember { mutableStateOf("") }
@@ -77,10 +79,11 @@ fun ScoreCalcScreen(onTab: (String) -> Unit) {
     var writing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
+    storage.onDenied = { message = it }
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.filter { it.name.endsWith(".pez", true) }
+            DprPaths.outDir.listFiles()?.filter { it.isFile && it.name.endsWith(".pez", true) }
                 ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
@@ -178,36 +181,38 @@ fun ScoreCalcScreen(onTab: (String) -> Unit) {
         val path = inputPath ?: return
         val s = strategies.getOrNull(selected) ?: return
         if (writing) return
-        writing = true
-        message = null
-        scope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                runCatching {
-                    NativeEngine.scoreCalcWrite(
-                        source = path,
-                        name = s.name,
-                        noteCount = s.noteCount,
-                        perfect = s.counts[0],
-                        good = s.counts[1],
-                        bad = s.counts[2],
-                        miss = s.counts[3],
-                        maxCombo = s.maxCombo,
-                        notesJson = s.notesJson,
-                        scoreTotal = computedTotal,
-                        targetScore = computedTarget,
-                        outputDir = outputDir.absolutePath,
-                    )
-                }.getOrNull()
+        storage.run { dir ->
+            writing = true
+            message = null
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        NativeEngine.scoreCalcWrite(
+                            source = path,
+                            name = s.name,
+                            noteCount = s.noteCount,
+                            perfect = s.counts[0],
+                            good = s.counts[1],
+                            bad = s.counts[2],
+                            miss = s.counts[3],
+                            maxCombo = s.maxCombo,
+                            notesJson = s.notesJson,
+                            scoreTotal = computedTotal,
+                            targetScore = computedTarget,
+                            outputDir = dir.absolutePath,
+                        )
+                    }.getOrNull()
+                }
+                writing = false
+                val parsed = raw?.let { decodeJsonString(it) }
+                val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                message = when {
+                    raw == null -> "写入失败（native 调用异常）"
+                    raw.trim().startsWith("{") && o?.has("error") == true -> "写入失败：${o.optString("error").take(160)}"
+                    else -> "已写入 ${parsed?.substringAfterLast('/') ?: raw.take(120)} → ${DprPaths.DISPLAY_OUT}"
+                }
+                refreshOutputs()
             }
-            writing = false
-            val parsed = raw?.let { decodeJsonString(it) }
-            val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-            message = when {
-                raw == null -> "写入失败"
-                raw.trim().startsWith("{") && o?.has("error") == true -> "写入失败：${o.optString("error").take(160)}"
-                else -> "已写入 ${parsed?.substringAfterLast('/') ?: raw.take(120)}"
-            }
-            refreshOutputs()
         }
     }
 
@@ -372,10 +377,10 @@ fun ScoreCalcScreen(onTab: (String) -> Unit) {
                 }
             }
 
-            DprGroup("输出") {
+            DprGroup("输出 · ${DprPaths.DISPLAY_OUT}") {
                 if (outputs.isEmpty()) {
                     Text(
-                        "写好的谱面包会出现在这里",
+                        "写好的谱面包会出现在 ${DprPaths.DISPLAY_OUT}",
                         color = Phi.TextCaption,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

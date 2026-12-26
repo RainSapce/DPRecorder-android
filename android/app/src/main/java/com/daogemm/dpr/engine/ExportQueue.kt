@@ -1,10 +1,7 @@
 package com.daogemm.dpr.engine
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -14,6 +11,7 @@ import com.daogemm.dpr.MainActivity
 import com.daogemm.dpr.RenderService
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.settings.GameSettings
+import com.daogemm.dpr.storage.DprPaths
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -225,7 +223,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
 
     private fun deleteOutput(task: ExportTask) {
         if (task.outputUri.isNotBlank()) {
-            runCatching { context.contentResolver.delete(Uri.parse(task.outputUri), null, null) }
+            deleteOutputUri(task.outputUri)
         }
         cleanupTemp(task)
     }
@@ -252,7 +250,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         pendingId = null
         val task = tasks[i]
         // 先写临时文件，不直接写相册：画面编完之后还要把声音混进去，
-        // 最终成品才落到 MediaStore（失败/取消也不会在相册里留半截垃圾）。
+        // 最终成品才落到 /sdcard/DPRecorder/out（失败/取消也不会留半截垃圾）。
         val dir = exportDir.apply { mkdirs() }
         val video = java.io.File(dir, "${task.id}.mp4")
         // 打击音轨由引擎在开渲前按谱面音头离线合成（见 `Cmd::Export`），这里只给它一个落点。
@@ -399,26 +397,25 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             cleanupTemp(task)
             return OutputResult(null, err)
         }
-        val created = createOutput(task)
-        if (created == null) {
+        // 成片与所有工具产物一样落到 /sdcard/DPRecorder/out，再扫进媒体库供相册/文件管理器打开。
+        val outFile = runCatching { DprPaths.uniqueFile(formatFileName(task), "mp4") }.getOrNull()
+        if (outFile == null) {
             finalFile.delete()
             cleanupTemp(task)
-            return OutputResult(null, "无法创建输出文件（MediaStore）")
+            return OutputResult(null, "无法创建输出文件（${DprPaths.DISPLAY_OUT}），请授予所有文件访问权限")
         }
-        val (uri, pfd) = created
-        runCatching {
-            java.io.FileOutputStream(pfd.fileDescriptor).use { output ->
-                finalFile.inputStream().buffered().use { it.copyTo(output) }
+        val uri = runCatching {
+            finalFile.inputStream().buffered().use { input ->
+                outFile.outputStream().buffered().use { output -> input.copyTo(output) }
             }
-        }.onFailure {
-            runCatching { pfd.close() }
-            runCatching { context.contentResolver.delete(uri, null, null) }
+            DprPaths.scan(context, outFile, "video/mp4") ?: Uri.fromFile(outFile)
+        }.getOrNull()
+        if (uri == null) {
+            runCatching { outFile.delete() }
             finalFile.delete()
             cleanupTemp(task)
-            return OutputResult(null, "写入相册失败：${it.message ?: it.javaClass.simpleName}")
+            return OutputResult(null, "写入 ${DprPaths.DISPLAY_OUT} 失败")
         }
-        runCatching { pfd.close() }
-        clearPendingFlag(uri)
         finalFile.delete()
         video.delete()
         if (task.tempSfx.isNotBlank()) runCatching { java.io.File(task.tempSfx).delete() }
@@ -470,7 +467,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             else -> "「${task.chart.name}」渲染失败"
         }
         val text = when (status) {
-            ExportStatus.DONE -> "已保存到相册（${task.total} 帧）"
+            ExportStatus.DONE -> "已保存到 ${DprPaths.DISPLAY_OUT}（${task.total} 帧）"
             ExportStatus.CANCELED -> "已取消，未保存"
             else -> reason.take(80).ifBlank { "未知错误" }
         }
@@ -526,7 +523,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         val i = tasks.indexOfFirst { it.id == id }
         if (i >= 0) {
             val t = tasks[i]
-            if (t.outputUri.isNotBlank()) runCatching { context.contentResolver.delete(Uri.parse(t.outputUri), null, null) }
+            deleteOutputUri(t.outputUri)
             tasks[i] = t.copy(
                 status = ExportStatus.CANCELED,
                 error = "",
@@ -539,31 +536,22 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         val i = tasks.indexOfFirst { it.id == id }
         if (i >= 0) {
             val t = tasks[i]
-            if (t.outputUri.isNotBlank()) runCatching { context.contentResolver.delete(Uri.parse(t.outputUri), null, null) }
+            deleteOutputUri(t.outputUri)
             tasks[i] = t.copy(status = ExportStatus.FAILED, error = message, finishedAt = System.currentTimeMillis())
         }
     }
 
-    private fun clearPendingFlag(uri: Uri) {
+    /** 兼容旧任务的 content:// 与新的 file:// 输出 URI。 */
+    private fun deleteOutputUri(raw: String) {
+        if (raw.isBlank()) return
         runCatching {
-            context.contentResolver.update(uri, ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
-            }, null, null)
+            val uri = Uri.parse(raw)
+            if (uri.scheme == "file") {
+                uri.path?.let { java.io.File(it).delete() }
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
         }
-    }
-
-    private fun createOutput(task: ExportTask): Pair<Uri, ParcelFileDescriptor>? {
-        val name = formatFileName(task)
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/DPRecorder")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return null
-        val pfd = context.contentResolver.openFileDescriptor(uri, "w") ?: return null
-        return uri to pfd
     }
 
     private fun formatFileName(task: ExportTask): String {
@@ -633,7 +621,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                     .getOrDefault(ExportStatus.FAILED)
                 val normalized = if (status == ExportStatus.QUEUED || status == ExportStatus.LOADING || status == ExportStatus.RUNNING) {
                     val partial = o.optString("outputUri")
-                    if (partial.isNotBlank()) runCatching { context.contentResolver.delete(Uri.parse(partial), null, null) }
+                    deleteOutputUri(partial)
                     // 编码器的临时文件也别留着（重启时视频必然是废的）
                     val temp = o.optString("tempVideo")
                     if (temp.isNotBlank()) runCatching { java.io.File(temp).delete() }

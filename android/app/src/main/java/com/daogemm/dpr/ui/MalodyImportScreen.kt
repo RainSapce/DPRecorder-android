@@ -38,9 +38,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.daogemm.dpr.chart.ChartRepository
 import com.daogemm.dpr.chart.IncomingFile
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,7 +52,7 @@ import java.io.File
  * DPE「Malody 导入」页（桌面端 `MalodyImportView.vue`）。
  *
  * 转换本身在 Rust 侧（`dps-android/src/dpe/malody.rs`，与桌面端是同一份实现），这一页只负责
- * 三件事：挑输入、选要转的那张谱面、给四个排版参数。产物落进 `<外部私有目录>/dpe/malody/`。
+ * 三件事：挑输入、选要转的那张谱面、给四个排版参数。产物统一落到 `/sdcard/DPRecorder/out/`。
  *
  * 输入只有两条路：本页的「选择 .mc / .mcz」，或者在别的应用里**用 DPR 打开**这两种文件
  * （[initialUri] 就是那条路进来的）。手机上没有拖放，也没有可以浏览的谱面库。
@@ -77,11 +78,14 @@ fun MalodyImportScreen(
     var busy by remember { mutableStateOf(false) }
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
 
-    val outputDir = remember { File(context.getExternalFilesDir(null) ?: context.filesDir, "dpe/malody") }
+    val storage = rememberStorageGate()
+    storage.onDenied = { message = it }
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+            DprPaths.outDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".pez", ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
 
@@ -202,27 +206,29 @@ fun MalodyImportScreen(
                             busy = true
                             message = null
                             scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    NativeEngine.convertMalody(
-                                        inputPath!!,
-                                        selectedIndex,
-                                        outputDir.absolutePath,
-                                        lineY.toFloatOrNull() ?: 0.12f,
-                                        gap.toFloatOrNull() ?: 0.18f,
-                                        speed.toFloatOrNull() ?: 2.7f,
-                                        width.toFloatOrNull() ?: 1f,
-                                    )
-                                }.getOrNull()
-                            }
-                            busy = false
-                            val o = result?.let { runCatching { JSONObject(it) }.getOrNull() }
-                            message = when {
-                                o == null -> "转换失败"
-                                o.has("error") -> "转换失败：${o.optString("error").take(120)}"
-                                else -> "已生成 ${o.optString("name")}.pez（${o.optInt("notes")} 键）"
-                            }
-                            refreshOutputs()
+                                storage.run { dir ->
+                                    busy = true
+                                    message = null
+                                    val result = runCatching {
+                                        NativeEngine.convertMalody(
+                                            inputPath!!,
+                                            selectedIndex,
+                                            dir.absolutePath,
+                                            lineY.toFloatOrNull() ?: 0.12f,
+                                            gap.toFloatOrNull() ?: 0.18f,
+                                            speed.toFloatOrNull() ?: 2.7f,
+                                            width.toFloatOrNull() ?: 1f,
+                                        )
+                                    }.getOrNull()
+                                    busy = false
+                                    val o = result?.let { runCatching { JSONObject(it) }.getOrNull() }
+                                    message = when {
+                                        o == null -> "转换失败（native 调用异常）"
+                                        o.has("error") -> "转换失败：${o.optString("error").take(160)}"
+                                        else -> "已生成 ${o.optString("name")}.pez（${o.optInt("notes")} 键）→ ${DprPaths.DISPLAY_OUT}"
+                                    }
+                                }
+                                refreshOutputs()
                             }
                         },
                         accent = true,
@@ -232,9 +238,9 @@ fun MalodyImportScreen(
 
                 // ── 输出 ──
                 Spacer(Modifier.height(6.dp))
-                SectionBar("输出")
+                SectionBar("输出 · ${DprPaths.DISPLAY_OUT}")
                 if (outputs.isEmpty()) {
-                    Text("转换过的谱面会出现在这里", color = Phi.TextTertiary, fontSize = 13.sp)
+                    Text("转换过的谱面会出现在 ${DprPaths.DISPLAY_OUT}", color = Phi.TextTertiary, fontSize = 13.sp)
                 } else {
                     outputs.forEach { f ->
                         Row(

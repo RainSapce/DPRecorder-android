@@ -338,7 +338,12 @@ async fn load_native(
         config.play_end_time = end;
     }
 
-    // 加载页本体：曲绘 / 模糊背景 / 难度卡 / Tip / 扫光条全在 `loading.rs` 里。
+    // 安卓端不显示 Tip 与简介：加载页左下角随机 Tip 会盖住画面，info.intro 在移动端也无处安放。
+    // 置为 Some("") 可同时阻止 loading.rs 去读 tips.txt，空的文本不会画出来。
+    info.tip = Some(String::new());
+    info.intro.clear();
+
+    // 加载页本体：曲绘 / 模糊背景 / 难度卡 / 扫光条全在 `loading.rs` 里。
     let loading = LoadingScene::new(None, mode_of(mode), info, &config, fs, None, None, None)
         .await
         .context("创建加载页失败")?;

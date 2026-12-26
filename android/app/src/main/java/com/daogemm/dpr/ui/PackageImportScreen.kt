@@ -34,7 +34,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daogemm.dpr.chart.IncomingFile
 import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,11 +88,14 @@ private fun PackageImportScreen(kind: PackageKind, onTab: (String) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
 
-    val outputDir = remember { File(context.getExternalFilesDir(null) ?: context.filesDir, kind.dir) }
+    val storage = rememberStorageGate()
+    storage.onDenied = { message = it }
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+            DprPaths.outDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".pez", ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
     LaunchedEffect(Unit) { refreshOutputs() }
@@ -147,45 +153,47 @@ private fun PackageImportScreen(kind: PackageKind, onTab: (String) -> Unit) {
         val path = inputPath ?: return
         val target = charts.getOrNull(selectedIndex) ?: return
         if (busy) return
-        busy = true
-        message = null
-        scope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (kind == PackageKind.BERRY) {
-                        NativeEngine.convertBerry(
-                            path = path,
-                            chart = target.index,
-                            outputDir = outputDir.absolutePath,
-                            lineY = lineY.toFloatOrNull() ?: 0.12f,
-                            speed = speed.toFloatOrNull() ?: 2.7f,
-                            width = width.toFloatOrNull() ?: 1f,
-                            level = level.toFloatOrNull() ?: 0f,
-                            delay = delay.toFloatOrNull() ?: 0f,
-                        )
-                    } else {
-                        NativeEngine.convertPjsk(
-                            path = path,
-                            chart = target.index,
-                            outputDir = outputDir.absolutePath,
-                            lineY = lineY.toFloatOrNull() ?: 0.12f,
-                            speed = speed.toFloatOrNull() ?: 2.7f,
-                            width = width.toFloatOrNull() ?: 1f,
-                            dragWidth = dragWidth.toFloatOrNull() ?: 1f,
-                            level = level.toFloatOrNull() ?: 0f,
-                            delay = delay.toFloatOrNull() ?: 0f,
-                        )
-                    }
-                }.getOrNull()
+        storage.run { dir ->
+            busy = true
+            message = null
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (kind == PackageKind.BERRY) {
+                            NativeEngine.convertBerry(
+                                path = path,
+                                chart = target.index,
+                                outputDir = dir.absolutePath,
+                                lineY = lineY.toFloatOrNull() ?: 0.12f,
+                                speed = speed.toFloatOrNull() ?: 2.7f,
+                                width = width.toFloatOrNull() ?: 1f,
+                                level = level.toFloatOrNull() ?: 0f,
+                                delay = delay.toFloatOrNull() ?: 0f,
+                            )
+                        } else {
+                            NativeEngine.convertPjsk(
+                                path = path,
+                                chart = target.index,
+                                outputDir = dir.absolutePath,
+                                lineY = lineY.toFloatOrNull() ?: 0.12f,
+                                speed = speed.toFloatOrNull() ?: 2.7f,
+                                width = width.toFloatOrNull() ?: 1f,
+                                dragWidth = dragWidth.toFloatOrNull() ?: 1f,
+                                level = level.toFloatOrNull() ?: 0f,
+                                delay = delay.toFloatOrNull() ?: 0f,
+                            )
+                        }
+                    }.getOrNull()
+                }
+                busy = false
+                val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                message = when {
+                    o == null -> "转换失败（native 调用异常）"
+                    o.has("error") -> "转换失败：${o.optString("error").take(160)}"
+                    else -> "已生成 ${o.optString("name")}.pez（${o.optInt("notes")} 键）→ ${DprPaths.DISPLAY_OUT}"
+                }
+                refreshOutputs()
             }
-            busy = false
-            val o = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
-            message = when {
-                o == null -> "转换失败"
-                o.has("error") -> "转换失败：${o.optString("error").take(160)}"
-                else -> "已生成 ${o.optString("name")}.pez（${o.optInt("notes")} 键）"
-            }
-            refreshOutputs()
         }
     }
 
@@ -309,10 +317,10 @@ private fun PackageImportScreen(kind: PackageKind, onTab: (String) -> Unit) {
                 }
             }
 
-            DprGroup("输出") {
+            DprGroup("输出 · ${DprPaths.DISPLAY_OUT}") {
                 if (outputs.isEmpty()) {
                     Text(
-                        "转换过的谱面会出现在这里",
+                        "转换过的谱面会出现在 ${DprPaths.DISPLAY_OUT}",
                         color = Phi.TextCaption,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -347,7 +355,10 @@ private fun PackageImportScreen(kind: PackageKind, onTab: (String) -> Unit) {
 
 /** 把 SAF 选中的文件复制到缓存（Rust 只认绝对路径）。 */
 internal fun copyInputToCache(context: android.content.Context, uri: Uri): File? = runCatching {
-    val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "input.bin"
+    // 不能只信 uri.lastPathSegment：不少 provider 给的是数字 id，扩展名丢了原生就认不出格式。
+    val name = IncomingFile.displayName(context, uri)
+        .ifBlank { "input_${System.currentTimeMillis()}.bin" }
+        .replace(Regex("""[\\/:*?"<>|]"""), "_")
     val target = File(context.cacheDir, "dpe_in/$name")
     target.parentFile?.mkdirs()
     context.contentResolver.openInputStream(uri)?.use { input ->

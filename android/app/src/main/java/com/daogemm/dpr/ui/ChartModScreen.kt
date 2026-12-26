@@ -1,8 +1,5 @@
 package com.daogemm.dpr.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -42,10 +39,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.daogemm.dpr.chart.ChartConfig
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.chart.ChartRepository
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.rememberStorageGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -200,11 +198,9 @@ fun ChartModScreen(
     var outputs by remember { mutableStateOf<List<File>>(emptyList()) }
     var info by remember { mutableStateOf<String?>(null) }
 
-    // 产物落到公共 Downloads：与桌面端「打开输出目录」一致，用户能直接在文件管理器里找到。
-    // targetSdk 28 走 legacy 外部存储，需 WRITE_EXTERNAL_STORAGE（生成前申请）。
-    val outputDir = remember {
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DPRecorder/修改铺面")
-    }
+    // 产物统一落到 /sdcard/DPRecorder/out，权限由 StorageGate 统一申请。
+    val storage = rememberStorageGate()
+    storage.onDenied = { info = it }
 
     // 没有谱面库了：要改哪张谱面就从系统文件选择器里挑（可多选，一次改一批）
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -237,7 +233,7 @@ fun ChartModScreen(
 
     suspend fun refreshOutputs() {
         outputs = withContext(Dispatchers.IO) {
-            outputDir.listFiles()?.filter { it.isDirectory }
+            DprPaths.outDir.listFiles()?.filter { it.isDirectory }
                 ?.sortedByDescending { it.lastModified() } ?: emptyList()
         }
     }
@@ -329,48 +325,35 @@ fun ChartModScreen(
         return o
     }
 
-    fun doGenerate() {
-        info = null
-        scope.launch {
-            val made = mutableListOf<String>()
-            var firstError: String? = null
-            val labels = buildLabels()
-            val entries = buildEntries()
-
-            withContext(Dispatchers.IO) {
-                selected.toList().forEach { path ->
-                    runCatching {
-                        val dest = ChartConfig.generateModified(path, outputDir, labels, entries)
-                        made += dest.name
-                    }.onFailure { firstError = it.message }
-                }
-            }
-            refreshOutputs()
-            info = when {
-                made.isNotEmpty() -> "已生成 ${made.size} 份到 Downloads/DPRecorder/修改铺面：${made.joinToString("、")}"
-                firstError != null -> "生成失败：$firstError"
-                else -> "没有生成任何文件"
-            }
-        }
-    }
-
-    // 产物写公共 Downloads 需要存储权限（targetSdk 28）。拿到结果后再真正生成。
-    val writePermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) doGenerate()
-        else info = "需要存储权限才能把谱面写到 Downloads"
-    }
-
     fun generate() {
         if (!canGenerate()) {
             info = "先勾谱面，再选至少一类修改"
             return
         }
-        val granted = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.WRITE_EXTERNAL_STORAGE,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) doGenerate() else writePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        storage.run { dir ->
+            info = null
+            scope.launch {
+                val made = mutableListOf<String>()
+                var firstError: String? = null
+                val labels = buildLabels()
+                val entries = buildEntries()
+
+                withContext(Dispatchers.IO) {
+                    selected.toList().forEach { path ->
+                        runCatching {
+                            val dest = ChartConfig.generateModified(path, dir, labels, entries)
+                            made += dest.name
+                        }.onFailure { firstError = it.message }
+                    }
+                }
+                refreshOutputs()
+                info = when {
+                    made.isNotEmpty() -> "已生成 ${made.size} 份到 ${DprPaths.DISPLAY_OUT}：${made.joinToString("、")}"
+                    firstError != null -> "生成失败：$firstError"
+                    else -> "没有生成任何文件"
+                }
+            }
+        }
     }
 
 
@@ -490,10 +473,10 @@ fun ChartModScreen(
 
                 // 3) 输出
                 Spacer(Modifier.height(6.dp))
-                SectionHeader("输出", true) {}
+                SectionHeader("输出 · ${DprPaths.DISPLAY_OUT}", true) {}
                 if (outputs.isEmpty()) {
                     Text(
-                        "生成过的谱面会出现在这里",
+                        "生成过的谱面会出现在 ${DprPaths.DISPLAY_OUT}",
                         color = Phi.TextTertiary, fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
