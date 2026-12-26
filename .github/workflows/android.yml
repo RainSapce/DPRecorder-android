@@ -78,6 +78,22 @@ jobs:
           workspaces: .
           key: android-dual-abi-v1
 
+      - name: dps 宿主单元测试（谱面校验 / 配置 / PEC）
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
+          export GIT_CONFIG_COUNT=3
+          export GIT_CONFIG_KEY_0=url.https://github.com/Mivik/prpr-macroquad.insteadOf
+          export GIT_CONFIG_VALUE_0=https://github.com/2278535805/prpr-macroquad
+          export GIT_CONFIG_KEY_1=url.https://github.com/Mivik/prpr-miniquad.insteadOf
+          export GIT_CONFIG_VALUE_1=https://github.com/2278535805/prpr-miniquad
+          export GIT_CONFIG_KEY_2=url.https://github.com/Mivik/sasa.insteadOf
+          export GIT_CONFIG_VALUE_2=https://github.com/2278535805/sasa
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          cargo test -p dps --lib -- chart_probe:: config::tests::mods parse::pec::tests
+
       - name: cargo-ndk
         run: cargo install cargo-ndk --locked
 

@@ -23,7 +23,7 @@ use dps::{
     config::Config,
     ext::BLACK_TEXTURE,
     fs::{fs_from_file, load_info},
-    scene::{GameMode, GameScene, LoadingScene, Main, NextScene, Scene},
+    scene::{BasicPlayer, GameMode, GameScene, LoadingScene, Main, NextScene, Scene},
     time::TimeManager,
     ui::{FontArc, TextPainter, Ui},
 };
@@ -343,8 +343,13 @@ async fn load_native(
     info.tip = Some(String::new());
     info.intro.clear();
 
+    // `BasicPlayer` 会一路传进 `GameScene` → `EndingScene`：结算页名字下面的 RKS
+    // 取的是 `BasicPlayer.rks`，不是 `Config.player_rks`。之前这里传 `None`，
+    // 结算页就把 RKS 画成空串（玩家名也只来自 config，所以看起来只有 RKS 缺了）。
+    let player = BasicPlayer { avatar: None, id: 0, rks: Some(config.player_rks) };
+
     // 加载页本体：曲绘 / 模糊背景 / 难度卡 / 扫光条全在 `loading.rs` 里。
-    let loading = LoadingScene::new(None, mode_of(mode), info, &config, fs, None, None, None)
+    let loading = LoadingScene::new(None, mode_of(mode), info, &config, fs, Some(player), None, None)
         .await
         .context("创建加载页失败")?;
     stage("LoadingScene ok");
