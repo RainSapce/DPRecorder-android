@@ -88,8 +88,11 @@ pub struct AndroidVideo {
     get_last_pts: jmethodID,
     get_width: jmethodID,
     get_height: jmethodID,
+    get_color_space: jmethodID,
+    get_color_range: jmethodID,
     width: u32,
     height: u32,
+    color: (u8, bool),
     duration: f64,
 }
 
@@ -122,6 +125,8 @@ impl AndroidVideo {
             let next_frame = mid(b"nextFrame\0", b"(J)[B\0");
             let close = mid(b"close\0", b"()V\0");
             let get_last_pts = mid(b"getLastPts\0", b"()J\0");
+            let get_color_space = mid(b"getColorSpace\0", b"()I\0");
+            let get_color_range = mid(b"getColorRange\0", b"()I\0");
             for (name, id) in [
                 ("<init>", ctor),
                 ("getWidth", get_width),
@@ -130,6 +135,8 @@ impl AndroidVideo {
                 ("nextFrame", next_frame),
                 ("close", close),
                 ("getLastPts", get_last_pts),
+                ("getColorSpace", get_color_space),
+                ("getColorRange", get_color_range),
             ] {
                 if id.is_null() {
                     return Err(anyhow!("VideoDecoder 缺少方法 {name}，无法解码背景视频：{path}"));
@@ -160,6 +167,8 @@ impl AndroidVideo {
             let width = call_int(env, obj, get_width, no_args.as_ptr()) as u32;
             let height = call_int(env, obj, get_height, no_args.as_ptr()) as u32;
             let duration_us = call_long(env, obj, get_duration, no_args.as_ptr());
+            let color_space = call_int(env, obj, get_color_space, no_args.as_ptr());
+            let full_range = call_int(env, obj, get_color_range, no_args.as_ptr()) != 0;
             if let Some(msg) = take_exception(env) {
                 call_void(env, obj, close, no_args.as_ptr());
                 delete_local(env, obj);
@@ -193,8 +202,11 @@ impl AndroidVideo {
                 get_last_pts,
                 get_width,
                 get_height,
+                get_color_space,
+                get_color_range,
                 width,
                 height,
+                color: (color_space.clamp(0, 2) as u8, full_range),
                 duration: duration_us as f64 / 1e6,
             })
         }
@@ -213,6 +225,10 @@ impl VideoSource for AndroidVideo {
     fn timestamp_of(&self, elapsed: f64) -> i64 {
         // MediaCodec 的 pts 就是微秒，不需要像 libav 那样按 time_base 换算。
         (elapsed.max(0.) * 1e6) as i64
+    }
+
+    fn color(&self) -> (u8, bool) {
+        self.color
     }
 
     fn frame_at(&mut self, ts_us: i64, cb: &mut dyn FnMut(&[u8], &[u8], &[u8], i64)) {
@@ -247,8 +263,10 @@ impl VideoSource for AndroidVideo {
             let no_args: [jvalue; 0] = [];
             let w = call_int(env, self.jobj, self.get_width, no_args.as_ptr()) as u32;
             let h = call_int(env, self.jobj, self.get_height, no_args.as_ptr()) as u32;
+            let color_space = call_int(env, self.jobj, self.get_color_space, no_args.as_ptr());
+            let color_range = call_int(env, self.jobj, self.get_color_range, no_args.as_ptr());
             if let Some(msg) = take_exception(env) {
-                tracing::warn!("背景视频读取尺寸失败：{msg}");
+                tracing::warn!("背景视频读取尺寸 / 色彩元数据失败：{msg}");
                 delete_local(env, arr as jobject);
                 return;
             }
@@ -256,6 +274,7 @@ impl VideoSource for AndroidVideo {
                 self.width = w;
                 self.height = h;
             }
+            self.color = (color_space.clamp(0, 2) as u8, color_range != 0);
 
             let len = get_len(env, arr) as usize;
             let ylen = (self.width as usize) * (self.height as usize);

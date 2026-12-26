@@ -30,6 +30,18 @@ class VideoDecoder(path: String) : Closeable {
     var height = 0
         private set
 
+    /** 色彩空间：0 = BT.601，1 = BT.709，2 = BT.2020。Rust shader 按它选转换矩阵（R21）。 */
+    private var colorSpaceId = 0
+
+    /** true = full range (0..255)，false = limited / video range (16..235)。 */
+    private var fullRangeFlag = false
+
+    /** 供 Rust 通过 JNI 读取（方法名与签名固定）。 */
+    fun getColorSpace(): Int = colorSpaceId
+
+    /** 供 Rust 通过 JNI 读取：1 = full range，0 = limited。 */
+    fun getColorRange(): Int = if (fullRangeFlag) 1 else 0
+
     /** 视频总时长，微秒。 */
     var durationUs = 0L
         private set
@@ -58,6 +70,7 @@ class VideoDecoder(path: String) : Closeable {
         val format = extractor.getTrackFormat(trackIndex)
         width = format.getInteger(MediaFormat.KEY_WIDTH)
         height = format.getInteger(MediaFormat.KEY_HEIGHT)
+        syncColor(format)
         durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
             format.getLong(MediaFormat.KEY_DURATION)
         } else {
@@ -144,28 +157,49 @@ class VideoDecoder(path: String) : Closeable {
                     }
                 }
 
-                // 输出格式变化：`getOutputImage` 会自动跟着新格式走，这里不用重建缓冲，
-                // 只有分辨率变了才重算打包数组。
+                // 输出格式变化：`getOutputImage` 会自动跟着新格式走，但分辨率与色彩元数据
+                // 要同步给 Rust（R21），否则仍按旧尺寸切平面 / 按旧矩阵出色。
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val f = codec.outputFormat
-                    val w = f.getInteger(MediaFormat.KEY_WIDTH)
-                    val h = f.getInteger(MediaFormat.KEY_HEIGHT)
-                    if (w != width || h != height) {
-                        width = w
-                        height = h
-                        packed = ByteArray(w * h * 3 / 2)
-                    }
+                    syncSize(f.getInteger(MediaFormat.KEY_WIDTH), f.getInteger(MediaFormat.KEY_HEIGHT))
+                    syncColor(f)
                 }
             }
         }
+    }
+
+    private fun syncSize(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        if (w == width && h == height && packed.size == w * h * 3 / 2) return
+        width = w
+        height = h
+        packed = ByteArray(w * h * 3 / 2)
+    }
+
+    /** 优先读容器里的色彩元数据；没声明时按分辨率推断（720p+ 一般是 BT.709）。 */
+    private fun syncColor(format: MediaFormat) {
+        val std = if (format.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+            format.getInteger(MediaFormat.KEY_COLOR_STANDARD)
+        } else -1
+        colorSpaceId = when (std) {
+            MediaFormat.COLOR_STANDARD_BT2020 -> 2
+            MediaFormat.COLOR_STANDARD_BT709 -> 1
+            MediaFormat.COLOR_STANDARD_BT601,
+            MediaFormat.COLOR_STANDARD_BT470BG,
+            MediaFormat.COLOR_STANDARD_SMPTE170M,
+            MediaFormat.COLOR_STANDARD_SMPTE240M -> 0
+            else -> if (width >= 1280 || height >= 720) 1 else 0
+        }
+        fullRangeFlag = if (format.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+            format.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
+        } else false
     }
 
     /** 把 `Image` 的三个平面按行拷成紧凑 I420（去掉 rowStride 的 padding）。 */
     private fun packI420(image: Image) {
         val w = image.width
         val h = image.height
-        val need = w * h * 3 / 2
-        if (packed.size != need) packed = ByteArray(need)
+        syncSize(w, h)
 
         var offset = 0
         // Y

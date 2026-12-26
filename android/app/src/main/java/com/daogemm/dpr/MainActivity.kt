@@ -18,8 +18,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.daogemm.dpr.chart.ChartRepository
-import com.daogemm.dpr.engine.EngineEvents
-import com.daogemm.dpr.engine.NativeEngine
+import com.daogemm.dpr.engine.EngineHost
 import com.daogemm.dpr.settings.GameSettings
 import com.daogemm.dpr.ui.App
 import com.daogemm.dpr.ui.AppTheme
@@ -61,9 +60,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     var incoming by mutableStateOf<android.net.Uri?>(null)
         private set
 
-    /** 命令行入口通过静态 Receiver 找到宿主，复用同一条导出队列。 */
-    lateinit var exportQueue: com.daogemm.dpr.engine.ExportQueue
-        private set
+    /** 命令行入口与服务共用引擎宿主里的唯一导出队列。 */
+    val exportQueue: com.daogemm.dpr.engine.ExportQueue
+        get() = EngineHost.queue
 
     fun consumeIncoming() {
         incoming = null
@@ -75,25 +74,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         enableEdgeToEdge()
         applyPreviewFullscreen()
 
-        // 0) JNI 上下文：ndk-context（VM + Activity 全局引用）与 rustls 的证书校验器都在这步
-        //    初始化，`setDataPath` 内部就会用到，必须先于其他 native 调用。
+        // 0) 引擎宿主与导出队列（可能被 CliRenderService 提前附着，attach 幂等）。
+        //    ndk-context、rustls 校验器、setDataPath、渲染线程都在 EngineHost.attach 里按顺序就绪。
         instance = this
-        NativeEngine.ensureLoaded()
-        NativeEngine.warmUp()
-        com.daogemm.dpr.engine.CliBridge.ensureToken(this)
-        exportQueue = com.daogemm.dpr.engine.ExportQueue(this, this)
-        Log.i(TAG, "initializeContext ->")
-        QuadNative.initializeContext(this)
-        Log.i(TAG, "initializeContext <-")
+        val queue = EngineHost.attach(this)
 
-        // 1) 运行环境。数据根用**外部**私有目录：appendant/ 皮肤包要用户自己往里放，
-        //    内部目录 adb 也够不着。
-        val dataRoot = getExternalFilesDir(null) ?: filesDir
-        QuadNative.setDataPath(dataRoot.absolutePath)
-        QuadNative.setTempDir(cacheDir.absolutePath)
-        QuadNative.setDpi(resources.displayMetrics.densityDpi)
-
-        // 2) 传感器（引擎侧不注册 Android 传感器，只在有事件时被喂数据）。
+        // 1) 传感器（引擎侧不注册 Android 传感器，只在有事件时被喂数据）。
         sensorManager = getSystemService(SENSOR_SERVICE) as? SensorManager
         gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -102,15 +88,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val repo = ChartRepository(this)
         setContent {
             AppTheme {
-                App(this, repo, exportQueue, embedded = embedded)
+                App(this, repo, queue, embedded = embedded)
             }
         }
 
-        // 4) 引擎：内部 spawn 渲染线程，本调用很快返回。画面等 SurfaceView 建好 surface。
-        QuadNative.activityOnCreate(this)
-        NativeEngine.startReporting()
-
-        // 5) 跟踪「是否正在和编辑器并排」。分屏状态是系统推的，不是我们记的：
+        // 4) 跟踪「是否正在和编辑器并排」。分屏状态是系统推的，不是我们记的：
         //    编辑器被系统收回 / 用户关掉时这里会收到空列表，版式自动回到正常宽度。
         lifecycleScope.launch {
             runCatching {
@@ -194,9 +176,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onDestroy() {
         Log.e(TAG, "onDestroy")
         if (instance === this) instance = null
-        QuadNative.libActivityOnDestroy()
-        QuadNative.activityOnDestroy()
-        QuadNative.releaseContext()
+        // 还有导出在跑时，EngineHost.detach 会拉起 CliRenderService 接管引擎，不会销毁上下文。
+        EngineHost.detach(this)
         super.onDestroy()
     }
 
@@ -224,53 +205,23 @@ class MainActivity : ComponentActivity(), SensorEventListener {
      * 引擎状态回报。**方法名与签名不能改**：Rust 侧按 `onEngineMessage(Ljava/lang/String;)V`
      * 查方法（见 `DPS/dps-android/src/lib.rs::deliver`）。
      */
-    fun onEngineMessage(json: String) {
-        // 「打印错误到日志」开关：关掉后不在 logcat 里刷每一帧状态。
-        if (com.daogemm.dpr.settings.GameSettings.load(this).printStderr) {
-            Log.i(TAG, "engine: ${json.take(400)}")
-        }
-        EngineEvents.emit(json)
-    }
+    fun onEngineMessage(json: String) = EngineHost.onEngineMessage(json)
 
     // ------------------------------------------------------------------
     // 视频导出回调（Rust → Kotlin）
     // ------------------------------------------------------------------
 
-    /** 当前正在工作的编码器；导出结束 / 取消后置 null。 */
-    private var videoEncoder: com.daogemm.dpr.engine.VideoEncoder? = null
-
     /**
      * 引擎每渲好一帧就调这里。**方法名与签名不能改**：
      * Rust 侧按 `onExportFrame([BII)V` 查方法（见 `DPS/dps-android/src/export.rs`）。
      */
-    fun onExportFrame(yuv: ByteArray, frame: Int, total: Int) {
-        val enc = videoEncoder ?: return
-        enc.feedFrame(yuv, frame)
-    }
+    fun onExportFrame(yuv: ByteArray, frame: Int, total: Int) = EngineHost.onExportFrame(yuv, frame, total)
 
     /**
      * 导出结束（正常完成 / 出错 / 取消）。`reason` 为空串表示正常完成。
      * **方法名与签名不能改**：Rust 侧按 `onExportDone(Ljava/lang/String;)V` 查方法。
      */
-    fun onExportDone(reason: String) {
-        Log.i(TAG, "export done: '$reason'")
-        // 注意：这里**不能**因为 encoder 为空就 return —— 那会让 ExportQueue 永远停在
-        // RUNNING/RUNNING 状态，之后所有渲染请求都排队不进（“渲染一次后再也渲染不了”）。
-        val enc = videoEncoder
-        videoEncoder = null
-        if (enc != null) {
-            if (reason.isEmpty()) enc.finish() else enc.release()
-        }
-        // 通知 UI 层。reason 来自 Rust 的 `format!("render error: {err:?}")`，
-        // 可能含引号 / 反斜杠 / 换行，必须用 JSONObject 转义，不能拼字符串。
-        com.daogemm.dpr.engine.EngineEvents.emit(
-            if (reason.isEmpty()) {
-                org.json.JSONObject().put("type", "export_done").toString()
-            } else {
-                org.json.JSONObject().put("type", "export_error").put("message", reason).toString()
-            }
-        )
-    }
+    fun onExportDone(reason: String) = EngineHost.onExportDone(reason)
 
     /**
      * 由 UI 层调用：开始导出。`output` 是**无声**视频的临时文件，音乐与打击音由导出收尾那一步
@@ -282,17 +233,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         width: Int, height: Int, fps: Int, durationSec: Float,
         output: java.io.File, mime: String, quality: Int,
         codecName: String = "", sfxWav: String = "",
-    ) {
-        val enc = com.daogemm.dpr.engine.VideoEncoder(width, height, fps, output, mime, quality, codecName)
-        enc.start()
-        videoEncoder = enc
-        com.daogemm.dpr.engine.NativeEngine.startExport(width, height, fps.toFloat(), durationSec, sfxWav)
-    }
+    ) = EngineHost.beginExport(width, height, fps, durationSec, output, mime, quality, codecName, sfxWav)
 
     /** 由 UI 层调用：取消导出。 */
-    fun abortExport() {
-        com.daogemm.dpr.engine.NativeEngine.cancelExport()
-    }
+    fun abortExport() = EngineHost.abortExport()
 
     /**
      * miniquad 的 `native_display.set_fullscreen` 会按 `setFullScreen(Z)V` 找这个方法。

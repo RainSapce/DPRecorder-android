@@ -2,7 +2,7 @@ use super::Anim;
 use crate::ext::{source_of_image, ScaleType};
 use anyhow::Result;
 use macroquad::prelude::*;
-use miniquad::{Texture, TextureFormat, TextureParams, TextureWrap};
+use miniquad::{Texture, TextureFormat, TextureParams, TextureWrap, UniformType};
 use serde::Deserialize;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -20,6 +20,12 @@ pub trait VideoSource: Send {
 
     /// 把「已经播了 `elapsed` 秒」换算成解码器自己的时间戳单位。
     fn timestamp_of(&self, elapsed: f64) -> i64;
+
+    /// 色彩元数据：`(matrix, full_range)`，matrix 为 0=BT.601 / 1=BT.709 / 2=BT.2020。
+    /// 可在播放中随输出格式变化，渲染侧据此切换 shader 矩阵。
+    fn color(&self) -> (u8, bool) {
+        (0, false)
+    }
 
     /// 解出 `ts_us` 附近的帧，把 Y / U / V 三个**紧凑**平面交给回调（附带该帧 pts）。
     fn frame_at(&mut self, ts_us: i64, cb: &mut dyn FnMut(&[u8], &[u8], &[u8], i64));
@@ -99,6 +105,10 @@ pub struct Video {
     tex_u: Texture2D,
     tex_v: Texture2D,
 
+    tex_width: u32,
+    tex_height: u32,
+    color: (u8, bool),
+
     start_time: f64,
     pub duration: f64,
     last_pts: i64,
@@ -111,13 +121,32 @@ fn new_tex(w: u32, h: u32) -> Texture2D {
     Texture2D::from_miniquad_texture(Texture::new_render_texture(
         unsafe { get_internal_gl() }.quad_context,
         TextureParams {
-            width: w,
-            height: h,
+            width: w.max(2),
+            height: h.max(2),
             format: TextureFormat::Alpha,
             filter: FilterMode::Linear,
             wrap: TextureWrap::Clamp,
         },
     ))
+}
+
+/// 按色彩标准与范围设置 YUV→RGB 矩阵（R21）。
+fn apply_color(material: &mut Material, (matrix, full_range): (u8, bool)) {
+    let (kr, kb) = match matrix {
+        1 => (0.2126_f32, 0.0722_f32), // BT.709
+        2 => (0.2627_f32, 0.0593_f32), // BT.2020
+        _ => (0.299_f32, 0.114_f32),   // BT.601
+    };
+    let kg = 1. - kr - kb;
+    let (y_scale, y_offset) = if full_range {
+        (1.0_f32, 0.0_f32)
+    } else {
+        (1.1643_f32, -1.1643_f32 * 0.0625_f32)
+    };
+    material.set_uniform("u_r_coeff", vec3(1., 0., 2. * (1. - kr)));
+    material.set_uniform("u_g_coeff", vec3(1., -2. * kb * (1. - kb) / kg, -2. * kr * (1. - kr) / kg));
+    material.set_uniform("u_b_coeff", vec3(1., 2. * (1. - kb), 0.));
+    material.set_uniform("u_y_range", vec2(y_scale, y_offset));
 }
 
 impl Video {
@@ -129,15 +158,22 @@ impl Video {
         let duration = video.duration();
         let (w, h) = video.size();
 
-        let material = load_material(
+        let mut material = load_material(
             shader::VERTEX,
             shader::FRAGMENT,
             MaterialParams {
                 pipeline_params: PipelineParams::default(),
-                uniforms: Vec::new(),
+                uniforms: vec![
+                    ("u_r_coeff".to_owned(), UniformType::Float3),
+                    ("u_g_coeff".to_owned(), UniformType::Float3),
+                    ("u_b_coeff".to_owned(), UniformType::Float3),
+                    ("u_y_range".to_owned(), UniformType::Float2),
+                ],
                 textures: vec!["tex_y".to_owned(), "tex_u".to_owned(), "tex_v".to_owned()],
             },
         )?;
+        let color = video.color();
+        apply_color(&mut material, color);
         let tex_y = new_tex(w, h);
         let tex_u = new_tex(w / 2, h / 2);
         let tex_v = new_tex(w / 2, h / 2);
@@ -153,6 +189,9 @@ impl Video {
             tex_y,
             tex_u,
             tex_v,
+            tex_width: w,
+            tex_height: h,
+            color,
 
             start_time,
             duration,
@@ -190,6 +229,25 @@ impl Video {
         }
         self.alpha.set_time(t);
         self.dim.set_time(t);
+
+        // 分辨率 / 色彩元数据可能在播放中变化（R21）：先重建纹理与矩阵，再上传新帧。
+        let (w, h) = self.video.size();
+        if w != self.tex_width || h != self.tex_height {
+            self.tex_y = new_tex(w, h);
+            self.tex_u = new_tex(w / 2, h / 2);
+            self.tex_v = new_tex(w / 2, h / 2);
+            self.material.set_texture("tex_y", self.tex_y);
+            self.material.set_texture("tex_u", self.tex_u);
+            self.material.set_texture("tex_v", self.tex_v);
+            self.tex_width = w;
+            self.tex_height = h;
+            self.last_pts = -1;
+        }
+        let color = self.video.color();
+        if color != self.color {
+            apply_color(&mut self.material, color);
+            self.color = color;
+        }
 
         // 三个纹理句柄是 `Copy`，先取出来，避免在闭包里同时可变借用 `self.video`。
         let tex_y = self.tex_y;
@@ -322,20 +380,20 @@ uniform sampler2D tex_y;
 uniform sampler2D tex_u;
 uniform sampler2D tex_v;
 
+uniform vec3 u_r_coeff;
+uniform vec3 u_g_coeff;
+uniform vec3 u_b_coeff;
+uniform vec2 u_y_range;
+
 void main() {
     float clamp = step(uv.x, 1.0) * step(0.0, uv.x) * step(uv.y, 1.0) * step(0.0, uv.y);
     vec3 yuv = vec3(
-        texture2D(tex_y, uv).a,
+        texture2D(tex_y, uv).a * u_y_range.x + u_y_range.y,
         texture2D(tex_u, uv).a - 0.5,
         texture2D(tex_v, uv).a - 0.5
     );
-    yuv.x = 1.1643 * (yuv.x - 0.0625);
-    mat3 color_matrix = mat3(
-        vec3(1.0,   0.0,     1.402),
-        vec3(1.0,  -0.344,  -0.714),
-        vec3(1.0,   1.772,   0.0  )
-    );
+    vec3 rgb = vec3(dot(yuv, u_r_coeff), dot(yuv, u_g_coeff), dot(yuv, u_b_coeff));
 
-    gl_FragColor = vec4(yuv * color_matrix, 1.0) * color * clamp;
+    gl_FragColor = vec4(rgb, 1.0) * color * clamp;
 }"#;
 }

@@ -112,6 +112,14 @@
             android:exported="false" />
 
         <!--
+          CLI 冷启动的引擎宿主前台服务：不需要弹 Activity，避开后台 Activity 启动限制。
+          见 `CliRenderService.kt` 与 `EngineHost.kt`。
+        -->
+        <service
+            android:name=".CliRenderService"
+            android:exported="false" />
+
+        <!--
           命令行渲染入口：cli/dpr 脚本（adb shell / Termux / root / Magisk 模块均可）
           通过 `am broadcast` 投递单张谱面；CLI_PING 只用于同步随机 token，无需启动 Activity。
           必须 exported=true 才能接收 shell / Termux 的广播；用应用写到公共目录的随机

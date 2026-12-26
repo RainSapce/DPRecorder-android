@@ -1500,6 +1500,7 @@ dependencies = [
  "nalgebra",
  "ndk-context",
  "ndk-sys 0.2.2",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

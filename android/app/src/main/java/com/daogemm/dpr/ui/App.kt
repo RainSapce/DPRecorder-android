@@ -272,21 +272,6 @@ fun App(
         }
     }
 
-    // 引擎事件（主进程只剩离线导出）：游玩 / 预览的事件由 `:play` 进程里的 `PlayActivity` 自己收。
-    LaunchedEffect(Unit) {
-        EngineEvents.events.collect { event ->
-            when (event) {
-                // 离线导出装载完成后引擎会报 `started`（时长 / 偏移），导出队列靠它算总帧数。
-                is EngineEvent.Started -> exportQueue.onStarted(event.duration, event.offset)
-                is EngineEvent.Failed -> exportQueue.onLoadFailed(event.message)
-                is EngineEvent.ExportProgress -> exportQueue.onProgress(event.frame, event.total)
-                EngineEvent.ExportDone -> exportQueue.onDone("")
-                is EngineEvent.ExportError -> exportQueue.onDone(event.message)
-                else -> Unit
-            }
-        }
-    }
-
     BackHandler(enabled = route !is Route.Render && route !is Route.Home) {
         route = Route.Render
     }

@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import com.daogemm.dpr.MainActivity
+import com.daogemm.dpr.CliRenderService
 import com.daogemm.dpr.chart.ChartRepository
 import com.daogemm.dpr.storage.DprPaths
 import com.daogemm.dpr.storage.StorageGate
@@ -71,6 +71,35 @@ object CliBridge {
 
     private val cliDir: File get() = File(DprPaths.outDir, ".dpr-cli")
 
+    /** 最近一次宿主启动失败的原因，供 [reject] 精确回报。 */
+    @Volatile
+    private var hostError: String = ""
+
+    /**
+     * 拿到进程级导出队列：已就绪直接复用，冷启动时以前台服务承载引擎宿主（R01）。
+     * 返回 null 时 [hostError] 写明具体失败原因。
+     */
+    private fun ensureHost(app: Context): ExportQueue? {
+        EngineHost.queueIfReady()?.let {
+            hostError = ""
+            return it
+        }
+        hostError = ""
+        val started = runCatching { CliRenderService.start(app) }
+        if (started.isFailure) {
+            val detail = started.exceptionOrNull()?.message ?: "被系统限制"
+            hostError = "无法从后台启动渲染服务（$detail）"
+            return null
+        }
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            EngineHost.queueIfReady()?.let { return it }
+            Thread.sleep(150)
+        }
+        hostError = "渲染服务启动超时（可能被系统或厂商后台限制）"
+        return null
+    }
+
     /** 原子写结果 JSON，避免 shell 侧读到半截内容；路径先经 [safeResultFile] 白名单校验。 */
     fun writeResult(
         resultFile: String, jobId: String, status: String,
@@ -118,23 +147,10 @@ object CliBridge {
             return
         }
 
-        // 静态注册的 Receiver 可能把应用从冷启动拉起：等 MainActivity 把 JNI 与导出队列准备好。
-        // Android 10+ 后台 Activity 启动限制 / 厂商「后台弹出界面」会静默拒绝，这里明确提示。
-        var activity = MainActivity.instance
-        var launchError: String? = null
-        if (activity == null) {
-            runCatching {
-                app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure { launchError = it.message }
-            val deadline = System.currentTimeMillis() + 30_000
-            while (activity == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(200)
-                activity = MainActivity.instance
-            }
-        }
-        val main = activity ?: run {
-            val hint = if (launchError != null) "（$launchError）" else ""
-            reject("无法从后台启动界面$hint：请先手动打开一次 DPRecorder，再重试本命令")
+        // 冷启动用前台服务承载引擎宿主，不弹 Activity（避开 Android 10+ BAL / MIUI 后台弹窗）。
+        // 若系统/厂商连前台服务也禁止，明确给出原因而不是笼统「启动超时」（R01）。
+        val queue = ensureHost(app) ?: run {
+            reject("$hostError：请先手动打开一次 DPRecorder，再重试本命令")
             return
         }
         if (!StorageGate(app) { _, _ -> }.hasAccess()) {
@@ -217,7 +233,7 @@ object CliBridge {
                     cliJobId = jobId,
                     cliSkipExisting = skipExisting,
                 )
-                main.exportQueue.enqueueTask(task)
+                queue.enqueueTask(task)
                 Log.i(TAG, "CLI 入队：$jobId ${entry.path} -> ${spec.width}x${spec.height}@${spec.fps}")
             } catch (err: Exception) {
                 reject("参数或配置错误：${err.message ?: err.javaClass.simpleName}")

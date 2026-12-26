@@ -7,7 +7,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.daogemm.dpr.MainActivity
 import com.daogemm.dpr.RenderService
 import com.daogemm.dpr.chart.ChartEntry
 import com.daogemm.dpr.settings.GameSettings
@@ -75,7 +74,7 @@ data class ExportTask(
  * QUEUED → LOADING（loadChart）→ RUNNING（Started 后 beginExport）→ DONE/FAILED/CANCELED → 下一条。
  * 任务记录持久化到 SharedPreferences，任务页重启后仍能看到历史。
  */
-class ExportQueue(private val activity: MainActivity, private val context: Context) {
+class ExportQueue(private val host: ExportHost, private val context: Context) {
     private val prefs = context.getSharedPreferences("dpr_export_tasks", Context.MODE_PRIVATE)
 
     /**
@@ -140,7 +139,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
     fun enqueue(entries: List<ChartEntry>, spec: ExportSpec, clearFirst: Boolean = false) {
         if (clearFirst) {
             if (activeId != null) {
-                activity.abortExport()
+                host.abortExport()
             } else if (pendingId != null) {
                 cancelById(pendingId!!)
                 pendingId = null
@@ -209,7 +208,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                     if (i >= 0) tasks[i] = tasks[i].copy(status = ExportStatus.CANCELED, error = "已取消")
                     save()
                 } else {
-                    activity.abortExport()
+                    host.abortExport()
                 }
             }
             pendingId != null -> {
@@ -322,7 +321,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         // 编码器初始化可能抛 IllegalStateException（编码器被占满 / 分辨率不支持）。
         // 不接住的话异常会掀掉回调线程，activeId 永远挂着，后续渲染全部卡死在排队状态。
         runCatching {
-            activity.beginExport(
+            host.beginExport(
                 task.spec.width, task.spec.height, task.spec.fps, durationSec, video,
                 task.spec.mime, task.spec.quality, codecName, sfx.absolutePath,
             )
