@@ -1,4 +1,4 @@
 # Android shell 脚本（通用 CLI 与 Magisk 模块）必须是 LF 行尾。
 *.sh text eol=lf
 cli/dpr text eol=lf
-magisk/dpr-cli/module.prop text eol=lf
+cli/magisk/module.prop text eol=lf

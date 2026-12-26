@@ -27,8 +27,8 @@
 
 3. **Magisk / KernelSU / APatch（可选）**
 
-   刷入 `DPRecorder-cli-magisk.zip`，模块会把同一个 `cli/dpr` 挂载到 `/system/bin/dpr`，
-   全局可直接调用 `dpr`，重启后依然生效。
+   刷入 `DPRecorder-cli-magisk.zip`（由本目录 `cli/build.sh` 打包，元数据在 `cli/magisk/`），
+   模块会把同一个 `cli/dpr` 挂载到 `/system/bin/dpr`，全局可直接调用 `dpr`，重启后依然生效。
 
 首次使用请在 DPRecorder 应用内授予「所有文件访问权限」；CLI 会从
 `/sdcard/DPRecorder/out/.dpr-cli/token` 读取应用生成的随机 token 做鉴权。
@@ -45,3 +45,14 @@ dpr --watch /sdcard/charts --json
 退出码：`0` 成功，`1` 失败，`2` 参数错误，`3` 因 `--skip-existing` 跳过。
 
 卸载：`sh install.sh` 同目录的 `sh uninstall.sh`；Magisk 模块在 Magisk 里直接移除。
+
+## 目录结构
+
+```
+cli/
+  dpr                  # 唯一的 CLI 脚本（通用 zip 与 Magisk 模块共用）
+  install.sh / uninstall.sh  # 无需 root 的安装 / 卸载脚本
+  build.sh / zip.py    # 打包通用 zip 与 Magisk 模块 zip
+  magisk/              # 仅 Magisk 模块元数据（module.prop、post-fs-data.sh、uninstall.sh）
+  dist/                # 构建产物（git 忽略）
+```

@@ -31,7 +31,7 @@ def main() -> None:
             with open(src, "rb") as f:
                 data = f.read()
             # Windows 检出可能带 CRLF，刷进 Android / Magisk 的 shell 脚本必须是 LF。
-            if base in SCRIPT_NAMES or rel.endswith(".sh"):
+            if base in SCRIPT_NAMES or rel.endswith(".sh") or base == "module.prop":
                 data = data.replace(b"\r\n", b"\n")
             z.writestr(info, data)
 

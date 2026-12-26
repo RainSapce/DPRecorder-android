@@ -68,6 +68,5 @@ DPR/src-tauri/pez-icon/pez_icon.dll
 /.cargo-build-lock
 /.cargo-artifact-lock
 
-# ── CLI / Magisk 模块打包产物（由 cli/build.sh、magisk/build.sh 生成）──
+# ── CLI 打包产物（由 cli/build.sh 生成）──
 cli/dist/
-magisk/dist/
