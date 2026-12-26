@@ -17,9 +17,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,13 +48,27 @@ fun BatchScreen(
     onConfig: () -> Unit,
     onTab: (String) -> Unit,
 ) {
-    // 批量导出同样固定 1080P60；编码器与质量参数仍取自渲染页。
-    val w = 1920
-    val h = 1080
-    val f = 60
+    // 输出规格（分辨率 / 帧率）由「导出参数」弹窗选择，留空默认 1080P60；
+    // 编码器、质量参数、文件名格式仍取自渲染页。
+    val context = LocalContext.current
+    var showSpecDialog by remember { mutableStateOf(false) }
+    var formatRevision by remember { mutableStateOf(0) }
+    val spec = remember(formatRevision) { RenderConfigData.exportFormat() }
     val encoder = RenderConfigData.get("encoder").toString()
     val quality = RenderConfigData.get("quality").toString()
-    val format = RenderConfigData.get("fileNameFormat").toString()
+    val fileNameFormat = RenderConfigData.get("fileNameFormat").toString()
+
+    if (showSpecDialog) {
+        ExportSpecDialog(
+            onDismiss = { showSpecDialog = false },
+            onConfirm = { fmt ->
+                RenderConfigData.setExportFormat(context, fmt)
+                formatRevision++
+                showSpecDialog = false
+                onStart(RenderConfigData.exportSpec(fmt.width, fmt.height, fmt.fps))
+            },
+        )
+    }
 
     DprScaffold(
         part = Part.Render,
@@ -70,7 +89,7 @@ fun BatchScreen(
                     )
                     DprButton(
                         "开始批量渲染",
-                        { onStart(RenderConfigData.exportSpec(w, h, f)) },
+                        { showSpecDialog = true },
                         accent = true,
                         enabled = selected.isNotEmpty(),
                     )
@@ -89,14 +108,18 @@ fun BatchScreen(
             Text("多张谱面共用渲染页参数，按顺序逐张导出", color = Phi.TextCaption, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
 
-            DprGroup("输出参数（固定 1080P60）") {
-                SummaryRow("分辨率", "1920x1080")
-                SummaryRow("帧率", "$f FPS")
+            DprGroup("输出参数") {
+                SummaryRow("分辨率", spec.resolution)
+                SummaryRow("帧率", "${spec.fps} FPS")
                 SummaryRow("编码器", encoder)
                 SummaryRow("质量参数", quality)
-                SummaryRow("文件名格式", format)
+                SummaryRow("文件名格式", fileNameFormat)
                 Spacer(Modifier.height(8.dp))
-                DprButton("修改参数", onConfig)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DprButton("修改输出参数", { showSpecDialog = true })
+                    Spacer(Modifier.width(8.dp))
+                    DprButton("打开渲染页", onConfig)
+                }
             }
 
             DprGroup("谱面列表（${selected.size}）") {
