@@ -7,30 +7,18 @@ pub(crate) async fn parse_chart(path: &Path) -> Result<ChartInfo, InvokeError> {
     wrap_async(async move {
         let mut fs: Box<dyn FileSystem + Send + Sync + 'static> = fs::fs_from_file(path)
             .with_context(|| mtl!("read-chart-failed", "path" => path.display().to_string()))?;
-        let info = fs::load_info(fs.deref_mut())
+        // 严格校验：空文件、损坏文件、非谱面文件、信息字段缺失、版本不兼容一律拒绝，
+        // 并直接把具体中文原因抛给前端；通过时返回与引擎一致的元信息。
+        let validated = dps::chart_probe::validate_chart(fs.deref_mut())
             .await
-            .with_context(|| mtl!("load-info-failed", "path" => path.display().to_string()))?;
-        // `load_info` 找不到谱面文件时会退回默认 `ChartInfo`（曲名、谱师都是 UK），
-        // 单文件路径又会把任意文件包成 `SingleFileSystem` —— 不在这里拦一道，
-        // 拖入一张图片 / 音频也会被当成谱面导入。只认谱面文件后缀，目录与压缩包看包根。
-        let has_chart = fs
-            .list_root()
-            .map(|names| {
-                names.iter().any(|name| {
-                    let ext = name
-                        .rsplit_once('.')
-                        .map(|(_, it)| it.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    matches!(ext.as_str(), "json" | "pec" | "pgr" | "rizline" | "mc" | "yaml" | "yml")
-                })
-            })
-            .unwrap_or(false);
-        if !has_chart {
-            anyhow::bail!(mtl!("not-a-chart", "path" => path.display().to_string()));
-        }
-        //let info_display = format!("{}\n", serde_json::to_string(&info)?);
-        //info_display!("{:?}", info);
-        Ok(info)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "{}：{}",
+                    mtl!("read-chart-failed", "path" => path.display().to_string()),
+                    common::error_chain(&e)
+                )
+            })?;
+        Ok(validated.info)
     })
     .await
 }

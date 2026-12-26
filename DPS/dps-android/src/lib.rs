@@ -361,10 +361,11 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_cacheVideoClas
     log_error("video class cached");
 }
 
-/// 读一份谱面的元信息，返回 JSON（`ChartInfo` 的 camelCase 序列化）。
+/// 严格校验一份谱面，返回可使用的谱面数据（元信息 + 格式 / 版本 / 判定线数 / 按键数 / 时长 / 警告）。
 ///
-/// 界面层要列谱面时就调它：解析 `info.yml` / `info.json` 的规则与游戏内完全同一份，
-/// 不用在 Kotlin 里再写一遍 YAML 解析。失败时返回 `{"error":"..."}`，不抛异常。
+/// 与游戏内容错读信息的区别：空文件、损坏文件、非谱面文件、字段缺失、格式不兼容一律拒绝，
+/// 返回 `{"error":"具体中文原因"}`，不抛异常。通过时的 JSON 是 `ChartValidation` 的 camelCase 序列化，
+/// `info` 字段与游玩时读到的 `ChartInfo` 完全一致，Kotlin 侧按原有键名可直接解析。
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_probeChart(_: JNIEnv, _: jclass, path: jstring) -> jstring {
     let path = string_from_java(path);
@@ -372,11 +373,11 @@ pub unsafe extern "C" fn Java_com_daogemm_dpr_engine_NativeEngine_probeChart(_: 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         rt.block_on(async move {
             let mut fs = dps::fs::fs_from_file(std::path::Path::new(&path))?;
-            let info = dps::fs::load_info(fs.as_mut()).await?;
-            Ok(serde_json::to_string(&info)?)
+            let validated = dps::chart_probe::validate_chart(fs.as_mut()).await?;
+            Ok(serde_json::to_string(&validated)?)
         })
     })()
-    .unwrap_or_else(|err| format!(r#"{{"error":{}}}"#, json_str(&format!("{err:?}"))));
+    .unwrap_or_else(|err| format!(r#"{{"error":{}}}"#, json_str(&format!("{err:#}"))));
     to_jstring(&json)
 }
 

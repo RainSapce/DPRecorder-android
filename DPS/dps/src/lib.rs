@@ -1,5 +1,6 @@
 pub mod bin;
 pub mod chart_animation;
+pub mod chart_probe;
 pub mod config;
 pub mod core;
 pub mod dir;

@@ -47,6 +47,13 @@ data class ChartEntry(
     /** 难度档位（`AT`）、定数（16）与整串难度文本（`AT Lv.16`）。 */
     val diff: String = "",
     val lvl: Float = 0f,
+    /** 严格校验通过后的可用谱面数据：格式版本、判定线数、按键数、时长与警告。 */
+    val formatVersion: Int? = null,
+    val lines: Int = 0,
+    val notes: Int = 0,
+    val duration: Double = 0.0,
+    val infoFile: String = "",
+    val warnings: List<String> = emptyList(),
 ) {
     /** 列表里按「等级 + 难度名」排，和桌面端选歌页一致。 */
     val sortKey: String get() = level.padStart(4, '0')
@@ -136,10 +143,16 @@ class ChartRepository(private val context: Context) {
             target.deleteRecursively()
             error("这个包里是空的")
         }
-        flattenIfNested(target)
-        return probe(target) ?: run {
+        if (target.walkTopDown().any { it.isFile && it.extension.equals("mc", ignoreCase = true) }) {
             target.deleteRecursively()
-            error("这个包里没有 info.yml / info.json，不是谱面包")
+            error("这是 Malody 谱面，请到「Malody 导入」里打开")
+        }
+        flattenIfNested(target)
+        return try {
+            probe(target)
+        } catch (e: IllegalArgumentException) {
+            target.deleteRecursively()
+            throw e
         }
     }
 
@@ -153,50 +166,69 @@ class ChartRepository(private val context: Context) {
             target.delete()
             error("这个文件是空的")
         }
-        return probe(target) ?: run {
+        return try {
+            probe(target)
+        } catch (e: IllegalArgumentException) {
             target.delete()
-            error("读不出谱面信息：$displayName")
+            throw e
         }
     }
 
-    /** 谱面自带的信息交给引擎解析（和游玩时看到的一致），Kotlin 不重复实现 YAML。 */
-    private fun probe(file: File): ChartEntry? {
+    /**
+     * 交给引擎严格校验并读出元信息（和游玩时看到的一致），Kotlin 不重复实现 YAML / 谱面解析。
+     * 校验不过时抛 [IllegalArgumentException]，message 是引擎给出的具体中文原因。
+     */
+    private fun probe(file: File): ChartEntry {
         val json = NativeEngine.probeChart(file.absolutePath)
-        val o = JSONObject(json)
-        if (o.has("error")) return null
-        val illustration = o.optString("illustration").takeIf { it.isNotBlank() }
-        val music = o.optString("music").takeIf { it.isNotBlank() }
+        val o = runCatching { JSONObject(json) }.getOrElse { throw IllegalArgumentException("读不出谱面校验结果：$json") }
+        if (o.has("error")) throw IllegalArgumentException(o.optString("error").ifBlank { "不是有效的谱面" })
+        val info = o.optJSONObject("info") ?: o
+        val illustration = info.optString("illustration").takeIf { it.isNotBlank() }
+        val music = info.optString("music").takeIf { it.isNotBlank() }
+        val warnings = mutableListOf<String>()
+        o.optJSONArray("warnings")?.let { arr ->
+            for (i in 0 until arr.length()) warnings += arr.optString(i)
+        }
         return ChartEntry(
             path = file.absolutePath,
-            name = o.optString("name", file.nameWithoutExtension),
-            charter = o.optString("charter"),
-            difficulty = o.optString("difficulty"),
-            level = o.optString("level"),
+            name = info.optString("name", file.nameWithoutExtension),
+            charter = info.optString("charter"),
+            difficulty = info.optString("difficulty"),
+            level = info.optString("level"),
             illustrationPath = illustration?.let { rel ->
                 if (file.isDirectory) File(file, rel).takeIf { it.isFile }?.absolutePath
                 else null
             },
             isZip = !file.isDirectory,
-            format = o.optString("format").lowercase(),
-            composer = o.optString("composer"),
-            illustrator = o.optString("illustrator"),
+            format = o.optString("format", info.optString("format")).lowercase(),
+            composer = info.optString("composer"),
+            illustrator = info.optString("illustrator"),
             // info 里的路径是相对谱面根目录的；单文件谱面（.json / .pec）旁边就算有同名音频
             // 也不一定对得上，直接不给，导出走无声视频。
             musicPath = music?.let { rel ->
                 val root = if (file.isDirectory) file else file.parentFile
                 root?.let { File(it, rel).takeIf { f -> f.isFile }?.absolutePath }
             },
-            offsetSec = o.optDouble("offset", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            offsetSec = info.optDouble("offset", 0.0).takeIf { it.isFinite() } ?: 0.0,
             // probeChart 的 JSON 是 camelCase（ChartInfo 上标了 rename_all）
-            previewStart = o.optDouble("previewStart", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
-            previewEnd = o.optDouble("previewEnd", Double.NaN).takeIf { it.isFinite() && it > 0 },
-            chartFile = o.optString("chart").orEmpty(),
+            previewStart = info.optDouble("previewStart", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
+            previewEnd = info.optDouble("previewEnd", Double.NaN).takeIf { it.isFinite() && it > 0 },
+            chartFile = o.optString("chartFile", info.optString("chart")).orEmpty(),
             musicFile = music.orEmpty(),
             illustrationFile = illustration.orEmpty(),
-            diff = o.optString("diff").orEmpty(),
-            lvl = o.optDouble("lvl", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            diff = info.optString("diff").orEmpty(),
+            lvl = info.optDouble("lvl", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f,
+            formatVersion = o.optTake("formatVersion")?.takeIf { it.isFinite() }?.toInt(),
+            lines = o.optInt("lines", 0),
+            notes = o.optInt("notes", 0),
+            duration = o.optDouble("duration", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            infoFile = o.optString("infoFile").orEmpty(),
+            warnings = warnings,
         )
     }
+
+    private fun JSONObject.optTake(key: String): Double? =
+        if (isNull(key)) null else optDouble(key, Double.NaN).takeIf { it.isFinite() }
 
     /** 解压后只有一层子目录且里面才有 info.*，就把内容上移一层。 */
     private fun flattenIfNested(dir: File) {

@@ -955,7 +955,7 @@ pub async fn fix_info(fs: &mut dyn FileSystem, info: &mut ChartInfo) -> Result<(
 /// 的是 Rizline；其余 JSON 归 Phigros；非 JSON 的文本按 PEC，连文本都解不出来按 PBC。
 ///
 /// 只看内容：`chart.json` 这种名字四种格式都可能用，扩展名与目录名都不可靠。
-fn detect_chart_format(bytes: &[u8]) -> ChartFormat {
+pub fn detect_chart_format(bytes: &[u8]) -> ChartFormat {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return ChartFormat::Pbc;
     };
@@ -1064,6 +1064,27 @@ fn info_from_json_info(bytes: &[u8]) -> Result<ChartInfo> {
     Ok(info)
 }
 
+/// 按信息文件名解析原始字节。`load_info` 与 `load_info_strict` 共用这一份口径。
+fn parse_info_bytes(name: &str, bytes: &[u8]) -> Result<ChartInfo> {
+    match name {
+        // `:info` 也要认 Rizline 的 JSON：包根上没有后缀的 `info` 很可能就落在这个候选上，
+        // 只按 YAML 解会失败、而且把后面 `info` 那条 JSON 分支一起跳过。
+        ":info" => {
+            if bytes.iter().find(|it| !it.is_ascii_whitespace()) == Some(&b'{') {
+                info_from_json_info(bytes)
+            } else {
+                info_from_yaml(bytes)
+            }
+        }
+        // Rizline 谱面包的约定：根上一个没有后缀的 `info`，是 JSON。
+        "info" => info_from_json_info(bytes),
+        _ => parse_info_file(name, bytes),
+    }
+}
+
+/// 信息文件的候选名，按优先级排。
+const INFO_CANDIDATES: [&str; 5] = [":info", "info.yml", "info.txt", "info.csv", "info"];
+
 pub async fn load_info(fs: &mut dyn FileSystem) -> Result<ChartInfo> {
     // 某个信息文件解析失败只记一条警告，继续试下一个来源：
     // 一张谱面的信息文件写坏了，不该让整张谱面都进不去。
@@ -1076,32 +1097,56 @@ pub async fn load_info(fs: &mut dyn FileSystem) -> Result<ChartInfo> {
             }
         }
     }
-    let info = if let Ok(bytes) = fs.load_file(":info").await {
-        // `:info` 也要认 Rizline 的 JSON：包根上没有后缀的 `info` 很可能就落在这个候选上，
-        // 只按 YAML 解会失败、而且把后面 `info` 那条 JSON 分支一起跳过。
-        if bytes.iter().find(|it| !it.is_ascii_whitespace()) == Some(&b'{') {
-            soft(info_from_json_info(&bytes), ":info")
-        } else {
-            soft(info_from_yaml(&bytes), ":info")
+    let mut found = None;
+    for name in INFO_CANDIDATES {
+        if let Ok(bytes) = fs.load_file(name).await {
+            found = Some(soft(parse_info_bytes(name, &bytes), name));
+            break;
         }
-    } else if let Ok(bytes) = fs.load_file("info.yml").await {
-        soft(info_from_yaml(&bytes), "info.yml")
-    } else if let Ok(bytes) = fs.load_file("info.txt").await {
-        soft(info_from_txt(&bytes_to_text_auto(&bytes)), "info.txt")
-    } else if let Ok(bytes) = fs.load_file("info.csv").await {
-        soft(info_from_csv(&bytes_to_text_auto(&bytes)), "info.csv")
-    } else if let Ok(bytes) = fs.load_file("info").await {
-        // Rizline 谱面包的约定：根上一个没有后缀的 `info`，是 JSON。
-        soft(info_from_json_info(&bytes), "info")
-    } else {
+    }
+    let info = found.flatten().unwrap_or_else(|| {
         warn!("none of info.yml, info.txt and info.csv is found, inferring");
-        None
-    };
-    let mut info = info.unwrap_or_default();
+        ChartInfo::default()
+    });
+    let mut info = info;
     // 信息文件缺字段（或干脆没有）时，再从谱面文件本身补一遍。
     fix_info(fs, &mut info).await?;
     split_difficulty(&mut info);
     Ok(info)
+}
+
+/// 严格版 `load_info`：供导入校验使用，返回 `(信息, 信息文件名)`。
+///
+/// 与游戏内容错读信息的区别：找不到信息文件、或者信息文件写坏了都**明确报错**，
+/// 不再退回 `ChartInfo::default()` 把任意文件当成一张「UK」谱面。
+pub async fn load_info_strict(fs: &mut dyn FileSystem) -> Result<(ChartInfo, String)> {
+    for name in INFO_CANDIDATES {
+        if let Ok(bytes) = fs.load_file(name).await {
+            if bytes.iter().all(|it| it.is_ascii_whitespace()) {
+                anyhow::bail!("谱面信息文件 {name} 是空的");
+            }
+            let mut info = parse_info_bytes(name, &bytes)
+                .with_context(|| format!("谱面信息文件 {name} 解析失败（格式不对或字段类型错误）"))?;
+            let declared_format = info.format.clone();
+            fix_info(fs, &mut info).await?;
+            if let (Some(declared), Some(detected)) = (&declared_format, &info.format) {
+                if std::mem::discriminant(declared) != std::mem::discriminant(detected) {
+                    anyhow::bail!("格式不兼容：信息文件声明的格式与谱面文件内容不一致");
+                }
+            }
+            split_difficulty(&mut info);
+            return Ok((info, name.to_owned()));
+        }
+    }
+    // 散装单文件谱面（.json / .pec）本来就没有 info.*：交给 validate_chart 验结构、版本和内容，
+    // 曲名从文件名补、缺元数据记警告，而不是把「没有信息文件」当成有效谱面包。
+    if fs.as_any().downcast_mut::<SingleFileSystem>().is_some() {
+        let mut info = ChartInfo::default();
+        fix_info(fs, &mut info).await?;
+        split_difficulty(&mut info);
+        return Ok((info, String::new()));
+    }
+    anyhow::bail!("缺少谱面信息文件（需要 info.yml / info.txt / info.csv / info.json 或 info）")
 }
 
 /// 本地谱面路径里的难度分隔符：`custom/<uuid>#HD` 表示同一文件夹里的 HD 难度。

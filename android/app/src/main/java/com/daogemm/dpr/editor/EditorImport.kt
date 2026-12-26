@@ -86,10 +86,12 @@ object EditorImport {
         }
         flattenIfNested(target)
 
-        // 解压完发现不是谱面（比如选错了压缩包）：清掉，别在素材库里留一坨没用的文件
-        if (findChartFile(target) == null) {
+        // 严格校验：不是谱面包 / 信息或谱面文件坏了 / 没有按键都明确拒绝，别在素材库里留垃圾
+        val info = try {
+            readInfo(target, target.name)
+        } catch (e: IllegalArgumentException) {
             target.deleteRecursively()
-            throw IllegalArgumentException("包里没找到谱面（.json / .pec）")
+            throw e
         }
 
         val media = DraftMedia(path = target.absolutePath, name = target.name, kind = KIND_CHART)
@@ -97,7 +99,7 @@ object EditorImport {
             chart = media,
             music = pickAudio(target)?.let { DraftMedia(it.absolutePath, it.name, KIND_MUSIC) },
             cover = pickCover(target)?.let { DraftMedia(it.absolutePath, it.name, KIND_COVER) },
-            info = readInfo(target, target.name),
+            info = info,
         )
     }
 
@@ -137,6 +139,12 @@ object EditorImport {
             target.delete()
             throw IllegalArgumentException("这个文件是空的：${display.ifBlank { target.name }}")
         }
+        try {
+            readInfo(target, target.name)
+        } catch (e: IllegalArgumentException) {
+            target.delete()
+            throw e
+        }
         return ImportedChart(chart = DraftMedia(target.absolutePath, target.name, KIND_CHART))
     }
 
@@ -165,15 +173,18 @@ object EditorImport {
     }
 
     /**
-     * 用引擎的 `probeChart` 读信息 —— 和游玩时看到的完全一致，Kotlin 这边不重复实现 YAML 解析。
-     * 读不出来就退回目录名，至少草稿有个名字。
+     * 用引擎的 `probeChart` 严格校验并读信息 —— 和游玩时看到的完全一致，Kotlin 这边不重复实现 YAML 解析。
+     * 校验不过直接抛 [IllegalArgumentException]，message 是具体中文原因，绝不把任意文件当谱面导入。
      */
     private fun readInfo(dir: File, fallbackName: String): DraftInfo {
-        val json = runCatching { NativeEngine.probeChart(dir.absolutePath) }.getOrNull()
-        val o = json?.let { runCatching { JSONObject(it) }.getOrNull() }
-        if (o == null || o.has("error")) return DraftInfo(name = fallbackName)
-        val diff = o.optString("difficulty").trim()
-        val level = o.optString("level").trim()
+        val json = runCatching { NativeEngine.probeChart(dir.absolutePath) }
+            .getOrElse { throw IllegalArgumentException("读不出谱面校验结果：${it.message.orEmpty()}") }
+        val o = runCatching { JSONObject(json) }
+            .getOrElse { throw IllegalArgumentException("读不出谱面校验结果：$json") }
+        if (o.has("error")) throw IllegalArgumentException(o.optString("error").ifBlank { "不是有效的谱面" })
+        val info = o.optJSONObject("info") ?: o
+        val diff = info.optString("difficulty").trim()
+        val level = info.optString("level").trim()
         // 草稿里的难度写成一整串（`IN Lv.15`），引擎导出时按这串拆标签和定数
         val difficulty = when {
             diff.isBlank() -> level
@@ -182,10 +193,10 @@ object EditorImport {
             else -> "$diff Lv.$level"
         }
         return DraftInfo(
-            name = o.optString("name").ifBlank { fallbackName },
+            name = info.optString("name").ifBlank { fallbackName },
             difficulty = difficulty,
-            charter = o.optString("charter"),
-            composer = o.optString("composer"),
+            charter = info.optString("charter"),
+            composer = info.optString("composer"),
         )
     }
 

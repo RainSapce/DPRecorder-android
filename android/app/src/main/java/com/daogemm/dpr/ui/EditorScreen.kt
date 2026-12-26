@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daogemm.dpr.chart.IncomingFile
 import com.daogemm.dpr.editor.DraftInfo
 import com.daogemm.dpr.editor.DraftLane
 import com.daogemm.dpr.editor.DraftMedia
@@ -54,6 +55,7 @@ import com.daogemm.dpr.editor.DraftRepository
 import com.daogemm.dpr.editor.EditorDraft
 import com.daogemm.dpr.editor.EditorExport
 import com.daogemm.dpr.editor.EditorImport
+import com.daogemm.dpr.editor.classifyMedia
 import com.daogemm.dpr.editor.KIND_CHART
 import com.daogemm.dpr.editor.KIND_COVER
 import com.daogemm.dpr.editor.KIND_LYRIC
@@ -254,19 +256,28 @@ private fun MediaPanel(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            val failures = mutableListOf<String>()
             val imported = withContext(Dispatchers.IO) {
                 uris.flatMap { uri ->
                     // 谱面包（.pez/.zip）要解开才能用：解开后把包里的音乐和曲绘也一起收进素材库
-                    val chart = runCatching { EditorImport.fromUri(context, uri, mediaDir) }.getOrNull()
-                    if (chart != null) {
-                        listOfNotNull(chart.chart, chart.music, chart.cover)
+                    val chart = runCatching { EditorImport.fromUri(context, uri, mediaDir) }
+                    if (chart.isSuccess) {
+                        val c = chart.getOrThrow()
+                        listOfNotNull(c.chart, c.music, c.cover)
                     } else {
-                        listOfNotNull(runCatching { MediaImport.import(context, uri, mediaDir) }.getOrNull())
+                        val display = IncomingFile.displayName(context, uri)
+                        // 校验失败的谱面 / 压缩包不许退回「普通素材」混进草稿
+                        if (classifyMedia(display) == KIND_CHART || IncomingFile.extOf(display) in setOf("pez", "zip", "pezp")) {
+                            failures += "${display.ifBlank { "未命名文件" }}：${chart.exceptionOrNull()?.message.orEmpty()}"
+                            emptyList()
+                        } else {
+                            listOfNotNull(runCatching { MediaImport.import(context, uri, mediaDir) }.getOrNull())
+                        }
                     }
                 }
             }
             if (imported.isEmpty()) {
-                onStatus("没有可识别的素材（谱面 / 音频 / 图片 / 歌词）")
+                onStatus(failures.firstOrNull() ?: "没有可识别的素材（谱面 / 音频 / 图片 / 歌词）")
                 return@launch
             }
             var next = draft

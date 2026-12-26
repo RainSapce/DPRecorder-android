@@ -58,7 +58,11 @@ object NativeEngine {
 
     external fun unload()
 
-    /** 读一份谱面的元信息，返回 `ChartInfo` 的 JSON；失败返回 `{"error":"..."}`。 */
+    /**
+     * 严格校验一份谱面并返回可使用的谱面数据：`{"info": ChartInfo, "format": ..., "formatVersion": ...,
+     * "lines": ..., "notes": ..., "duration": ..., "infoFile": ..., "chartFile": ..., "warnings": [...]}`。
+     * 空文件、损坏文件、非谱面、字段缺失、格式版本不兼容等一律拒绝，返回 `{"error":"具体中文原因"}`。
+     */
     external fun probeChart(path: String): String
 
     // ── DPE 工具：Malody 转谱 ──────────────────────────────────────────

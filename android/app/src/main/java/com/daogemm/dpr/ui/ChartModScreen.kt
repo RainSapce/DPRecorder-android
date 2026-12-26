@@ -212,18 +212,26 @@ fun ChartModScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            val rejected = mutableListOf<String>()
             val taken = withContext(Dispatchers.IO) {
-                uris.mapNotNull { runCatching { repo.take(it) }.getOrNull() }
+                uris.mapNotNull { uri ->
+                    runCatching { repo.take(uri) }.getOrElse {
+                        val name = com.daogemm.dpr.chart.IncomingFile.displayName(context, uri).ifBlank { "未命名文件" }
+                        rejected += "$name：${it.message.orEmpty()}"
+                        null
+                    }
+                }
             }
             if (taken.isEmpty()) {
-                info = "这些文件里没有能读的谱面"
+                info = rejected.firstOrNull() ?: "这些文件里没有能读的谱面"
                 return@launch
             }
             val merged = (charts + taken).distinctBy { it.path }
             charts = merged
             // 新挑进来的自动勾上，省一次点击
             taken.forEach { if (it.path !in selected) selected.add(it.path) }
-            info = "已加入 ${taken.size} 张"
+            info = if (rejected.isEmpty()) "已加入 ${taken.size} 张"
+            else "已加入 ${taken.size} 张，拒绝 ${rejected.size} 张：${rejected.first()}"
         }
     }
 

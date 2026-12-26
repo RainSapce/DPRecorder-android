@@ -613,28 +613,13 @@ impl GameScene {
             ChartExtra::default()
         };
         let bytes = Self::load_chart_bytes(fs, info).await.context("Failed to load chart")?;
-        let text = std::str::from_utf8(&bytes);
-        let format = info.format.clone().unwrap_or_else(|| {
-            if let Ok(text) = text {
-                if text.starts_with('{') {
-                    if text.contains("\"META\"") {
-                        ChartFormat::Rpe
-                    } else if text.contains("\"linePoints\"") {
-                        ChartFormat::Rizline
-                    } else {
-                        ChartFormat::Pgr
-                    }
-                } else {
-                    ChartFormat::Pec
-                }
-            } else {
-                ChartFormat::Pbc
-            }
-        });
+        // 统一剥 UTF-8 BOM：带 BOM 的 JSON 谱面（Pgr / Rpe / Rizline）此前会被当成 PEC 解析。
+        let text = std::str::from_utf8(&bytes).map(|it| it.trim_start_matches('\u{feff}'));
+        let format = info.format.clone().unwrap_or_else(|| crate::fs::detect_chart_format(&bytes));
         let mut chart = match format {
-            ChartFormat::Rpe => parse_rpe(&text?, fs, extra).await,
-            ChartFormat::Pgr => parse_phigros(&text?, extra),
-            ChartFormat::Pec => parse_pec(&text?, extra),
+            ChartFormat::Rpe => parse_rpe(text?, fs, extra).await,
+            ChartFormat::Pgr => parse_phigros(text?, extra),
+            ChartFormat::Pec => parse_pec(text?, extra),
             ChartFormat::Rizline => parse_rizline(
                 &bytes,
                 extra,

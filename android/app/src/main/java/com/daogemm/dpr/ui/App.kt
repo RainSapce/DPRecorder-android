@@ -199,15 +199,23 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
     val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            val rejected = mutableListOf<String>()
             val taken = withContext(Dispatchers.IO) {
-                uris.mapNotNull { runCatching { repo.take(it) }.getOrNull() }
+                uris.mapNotNull { uri ->
+                    runCatching { repo.take(uri) }.getOrElse {
+                        val name = IncomingFile.displayName(context, uri).ifBlank { "未命名文件" }
+                        rejected += "$name：${it.message.orEmpty()}"
+                        null
+                    }
+                }
             }
             if (taken.isEmpty()) {
-                toast("这些文件里没有能读的谱面")
+                toast(rejected.firstOrNull() ?: "这些文件里没有能读的谱面")
                 return@launch
             }
             batchSelection = (batchSelection + taken).distinctBy { it.path }
             route = Route.Batch
+            if (rejected.isNotEmpty()) toast("已加入 ${taken.size} 张，拒绝 ${rejected.size} 张：${rejected.first()}")
         }
     }
 
