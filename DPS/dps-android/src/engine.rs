@@ -656,6 +656,15 @@ pub async fn run() -> Result<()> {
                             }
                         }
                         let total_frames = ((duration.max(0.1)) * fps).ceil() as u32;
+                        // 导出期间粒子的固定帧步长（1/fps）：`GameScene::render` 的打击特效
+                        // 按它逐帧老化，保证成片里每一帧的粒子推进量都与视频帧率严格一致
+                        // （不依赖 `res.time` 差分，避免个别帧跳变让特效显得掉帧）。
+                        {
+                            let (scenes, _) = m.scenes_and_time();
+                            if let Some(game) = game_in(scenes) {
+                                game.res.export_frame_dt = 1.0 / fps.max(1.0) as f32;
+                            }
+                        }
                         m.seek_time(0.);
                         crate::log_error(&format!(
                             "export start: {width}x{height} @{fps:.0}fps, {total_frames} frames"
@@ -668,6 +677,13 @@ pub async fn run() -> Result<()> {
                 Cmd::CancelExport => {
                     if let Some(mut ex) = export.take() {
                         ex.finish();
+                        if let Some(m) = &mut main {
+                            let (scenes, _) = m.scenes_and_time();
+                            if let Some(game) = game_in(scenes) {
+                                game.res.export_frame_dt = 0.;
+                                game.res.export_target = None;
+                            }
+                        }
                         dps::ext::set_recording(false);
                         dps::ext::set_audio_silent(false);
                         crate::export::export_done_to_java("cancelled");
@@ -730,12 +746,12 @@ pub async fn run() -> Result<()> {
                                 let (scenes, _) = m.scenes_and_time();
                                 if let Some(game) = game_in(scenes) {
                                     game.res.export_target = Some(ex.target);
-                                    // 诊断：2K 以上点击特效被吃时，先看这行有没有 chart_target、
-                                    // 它的尺寸跟导出 FBO 对不对得上、粒子池满不满。
+                                    // 诊断：打击特效异常时先看这行 —— 导出目标 / chart_target 尺寸、
+                                    // 特效与采样开关、粒子池上限、粒子固定帧步长。
                                     if ex.frame == 0 {
                                         let ct = game.res.chart_target.as_ref().map(|c| c.dim());
                                         crate::log_error(&format!(
-                                            "export diag: frame0 target={}x{} chart_target={:?} no_effect={} sample={} particle={} max_particles={}",
+                                            "export diag: frame0 target={}x{} chart_target={:?} no_effect={} sample={} particle={} max_particles={} frame_dt={:.5}",
                                             ex.width,
                                             ex.height,
                                             ct,
@@ -743,6 +759,7 @@ pub async fn run() -> Result<()> {
                                             game.res.config.sample_count,
                                             game.res.config.particle,
                                             game.res.config.max_particles,
+                                            game.res.export_frame_dt,
                                         ));
                                     }
                                 }
@@ -789,9 +806,17 @@ pub async fn run() -> Result<()> {
                     export_offset = 0.;
                     // 清掉导出用的固定时钟，恢复墙钟（否则之后游玩时间永远停在导出末帧）。
                     if let Some(m) = &mut main {
-                        let (_, tm) = m.scenes_and_time();
-                        tm.fixed_time = None;
-                        tm.reset();
+                        {
+                            let (_, tm) = m.scenes_and_time();
+                            tm.fixed_time = None;
+                            tm.reset();
+                        }
+                        // 导出用的帧步长与离屏目标一并清掉，别影响之后的预览 / 游玩。
+                        let (scenes, _) = m.scenes_and_time();
+                        if let Some(game) = game_in(scenes) {
+                            game.res.export_frame_dt = 0.;
+                            game.res.export_target = None;
+                        }
                     }
                     dps::ext::set_recording(false);
                     dps::ext::set_audio_silent(false);
