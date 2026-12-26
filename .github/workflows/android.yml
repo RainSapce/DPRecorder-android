@@ -84,11 +84,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libgtk-3-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev \
             libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
-          # prpr-avc 只在 Windows 带了静态 FFmpeg；Linux 宿主单测并不调用视频解码，
-          # 临时把 link kind 改成 dylib 借用系统 libav*-dev 动态库，测完立即还原，
-          # 不影响后续 Android 交叉编译。
+          # prpr-avc 只在 Windows 带了静态 FFmpeg，且 Linux 宿主下 VideoSource 的 Send 约束
+          # 与 prpr-avc::Video 的裸指针字段冲突；宿主单测并不调用视频解码，临时放宽这两处
+          # （动态链接 + 去掉 Send 约束），测完立即还原，不影响后续 Android 交叉编译。
           sed -i 's/kind = "static"/kind = "dylib"/g' DPS/prpr-avc/src/ffi.rs
-          trap 'git checkout -- DPS/prpr-avc/src/ffi.rs' EXIT
+          sed -i 's/pub trait VideoSource: Send/pub trait VideoSource/' DPS/dps/src/core/video.rs
+          trap 'git checkout -- DPS/prpr-avc/src/ffi.rs DPS/dps/src/core/video.rs' EXIT
           export GIT_CONFIG_COUNT=3
           export GIT_CONFIG_KEY_0=url.https://github.com/Mivik/prpr-macroquad.insteadOf
           export GIT_CONFIG_VALUE_0=https://github.com/2278535805/prpr-macroquad
@@ -99,7 +100,7 @@ jobs:
           export CARGO_NET_GIT_FETCH_WITH_CLI=true
           export GIT_TERMINAL_PROMPT=0
           cargo test -p dps --lib -- chart_probe:: config::tests::mods parse::pec::tests
-          git checkout -- DPS/prpr-avc/src/ffi.rs
+          git checkout -- DPS/prpr-avc/src/ffi.rs DPS/dps/src/core/video.rs
           trap - EXIT
 
       - name: cargo-ndk

@@ -42,6 +42,23 @@ pub struct ChartValidation {
     pub warnings: Vec<String>,
 }
 
+// `ChartInfo` 没有实现 Debug，这里手写一份摘要，方便测试里 `.unwrap()` / `.unwrap_err()`。
+impl std::fmt::Debug for ChartValidation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChartValidation")
+            .field("name", &self.info.name)
+            .field("format", &self.format)
+            .field("format_version", &self.format_version)
+            .field("lines", &self.lines)
+            .field("notes", &self.notes)
+            .field("duration", &self.duration)
+            .field("info_file", &self.info_file)
+            .field("chart_file", &self.chart_file)
+            .field("warnings", &self.warnings)
+            .finish()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PgrHeader {

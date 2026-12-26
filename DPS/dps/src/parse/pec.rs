@@ -586,7 +586,10 @@ mod tests {
 
     #[test]
     fn parse_pec_reports_bad_first_token() {
-        let err = parse_pec(&format!("pec\n{MINIMAL_PEC}"), ChartExtra::default()).unwrap_err();
+        // `Chart` 未实现 Debug，不能用 `unwrap_err()`。
+        let err = parse_pec(&format!("pec\n{MINIMAL_PEC}"), ChartExtra::default())
+            .err()
+            .expect("应当解析失败");
         let msg = format!("{err:#}");
         assert!(msg.contains("#1 行中"), "{msg}");
         assert!(msg.contains("\"pec\""), "{msg}");
