@@ -1153,6 +1153,11 @@ pub struct Resource {
     /// 导出模式下的离屏渲染覆写：不为 `None` 时 `chart_onto()` 直接返回它，
     /// 跳过 `chart_target` / `keep_target` 那套多重采样管线，保证最终画面落到导出 FBO。
     pub export_target: Option<macroquad::texture::RenderTarget>,
+    /// 导出时每帧视频步长（秒，= `1 / fps`），由 `dps-android` 的导出循环在开渲前写入。
+    /// 打击特效用它按视频帧老化：导出批量渲染不等 vsync（比实时快），不能用墙钟；
+    /// 也不依赖 `res.time` 差分（跳过/暂停帧可能让差分突跳），保证整条片子里每帧
+    /// 的粒子推进量都严格等于视频帧间隔，成片里打击特效不忽快忽慢、不缺帧。
+    pub export_frame_dt: f32,
     /// `targetRange` 特效用的透明对象层缓冲池（按深度段逐层渲染、跑效果后叠回）。
     pub(crate) effect_layers: Vec<MSRenderTarget>,
     /// 把透明对象层按预乘 alpha 叠回谱面画面的合成材质。
@@ -1520,6 +1525,7 @@ impl Resource {
             chart_target: None,
             effect_input: None,
             export_target: None,
+            export_frame_dt: 0.,
             effect_layers: Vec::new(),
             layer_compositor: None,
             ui_layer: None,
