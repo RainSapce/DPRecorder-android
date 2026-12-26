@@ -230,7 +230,10 @@ pub async fn validate_chart(fs: &mut dyn FileSystem) -> Result<ChartValidation> 
                 line.split_whitespace().next() == Some("cv")
             });
             if !has_bpm || !has_line {
-                bail!("PEC 谱面缺少必要的 {} 指令", if !has_bpm && !has_line { "bp 和 cv" } else if !has_bpm { "bp（BPM）" } else { "cv（判定线）" });
+                bail!(
+                    "PEC 谱面内容解析失败：缺少必要的 {} 指令",
+                    if !has_bpm && !has_line { "bp 和 cv" } else if !has_bpm { "bp（BPM）" } else { "cv（判定线）" }
+                );
             }
             let chart = parse::parse_pec(text, ChartExtra::default())
                 .context("PEC 谱面内容解析失败（指令参数缺失或格式不兼容）")?;

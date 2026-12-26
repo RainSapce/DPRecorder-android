@@ -537,9 +537,10 @@ impl ZipFileSystem {
             .file_names()
             .filter(|it| it.ends_with('/') && it.find('/') == Some(it.len() - 1))
             .collect::<Vec<_>>();
-        let only_one_folder =  zip.file_names().all(|name| {
-            root_dirs.len() == 1 && name.starts_with(root_dirs[0])
-        });
+        // 空压缩包下 file_names().all(...) 会 vacuously 为 true，若先取 root_dirs[0] 会越界 panic；
+        // 必须先确认确实存在唯一根目录，再检查所有条目都落在它下面。
+        let only_one_folder = root_dirs.len() == 1
+            && zip.file_names().all(|name| name.starts_with(root_dirs[0]));
         let root = if only_one_folder { root_dirs[0].to_owned() } else { String::new() };
         Ok(Self(Arc::new(Mutex::new(zip)), root))
     }
