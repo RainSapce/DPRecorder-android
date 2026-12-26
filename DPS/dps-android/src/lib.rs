@@ -418,7 +418,7 @@ fn deliver(json: &str) {
         }
         // 谱面 JSON 可能含 emoji / CJK 扩展字符（真实 UTF-8 的 4 字节序列），
         // 而 NewStringUTF 要求 Modified UTF-8，ART 会直接 abort；一律走 UTF-16。
-        let s = to_jstring(env, json);
+        let s = to_jstring_with(env, json);
         if !s.is_null() {
             ((**env).CallVoidMethod.unwrap())(env, ctx as jobject, mid, s);
             ((**env).DeleteLocalRef.unwrap())(env, s as jobject);

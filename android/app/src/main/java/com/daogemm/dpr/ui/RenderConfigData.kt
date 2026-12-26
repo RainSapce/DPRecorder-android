@@ -687,9 +687,14 @@ object RenderConfigData {
                         is Boolean -> value
                         else -> value.toString().equals("true", ignoreCase = true)
                     }
-                    is FieldType.Number, is FieldType.Time -> when (value) {
-                        is Number -> value
-                        else -> value.toString().toDoubleOrNull() ?: 0.0
+                    is FieldType.Number, is FieldType.Time -> {
+                        val num = when (value) {
+                            is Number -> value.toDouble()
+                            else -> value.toString().toDoubleOrNull() ?: 0.0
+                        }
+                        // NaN / Infinity 会让 serde 解析整份配置失败并回落默认（R24）。
+                        if (!num.isFinite()) return
+                        if (fieldByKey[key]?.type is FieldType.Time) maxOf(0.0, num) else num
                     }
                     else -> value
                 }
@@ -889,8 +894,7 @@ object RenderConfigData {
         "fileNameFormat", "aspectWidth", "aspectHeight", "endingLength",
         "previewStart", "previewEnd", "playStartTime", "playEndTime",
         "info.difficulty",
-        // 下面四个其实是引擎 Config 的真字段，之前误列成 UI-only 导致开关无效。
-        "customDifficulty",
+        // customDifficulty 是引擎 Config 的真字段，必须下发（之前误列成 UI-only 导致开关无效）。
     )
 
     private fun hexToRgb(s: String?): JSONArray {

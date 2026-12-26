@@ -11,13 +11,60 @@
 use std::{
     io::{ErrorKind, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
+    time::Duration,
 };
 
 use anyhow::{bail, Result};
 
 use super::noise_player::{FrameSink, VideoMeta, VideoSource};
+
+/// 单次 ffmpeg 调用无进展上限；超时即 kill + wait，避免 BUSY 永久卡住转换（R10）。
+const CMD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 子进程守卫：无论正常结束还是中途 `?` 返回，都 kill + wait 回收，不留僵尸进程。
+struct ChildGuard {
+    child: Child,
+    stderr: Option<thread::JoinHandle<String>>,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = self.stderr.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// 带硬超时的 `Command::output()` 等价物：worker 线程读 stdout/stderr，主线程按超时回收子进程。
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process::Output> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let pid = child.id() as i32;
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let res = child.wait_with_output();
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(output)) => {
+            let _ = worker.join();
+            Ok(output)
+        }
+        Ok(Err(err)) => {
+            let _ = worker.join();
+            Err(err.into())
+        }
+        Err(_) => {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let _ = worker.join();
+            bail!("ffmpeg 执行超时（{}s）", timeout.as_secs())
+        }
+    }
+}
 
 /// ffmpeg 子进程版的 [`VideoSource`]。
 pub struct FfmpegSource {
@@ -42,13 +89,13 @@ impl VideoSource for FfmpegSource {
     fn probe(&mut self, path: &Path) -> Result<VideoMeta> {
         // 不指定输出文件：ffmpeg 把流信息打到 stderr 后以非 0 退出，
         // 这里要的就是那段文字，所以退出码不看。
-        let output = self
-            .base()
-            .args(["-hide_banner", "-nostdin", "-i"])
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()?;
+        let output = run_with_timeout(
+            self.base()
+                .args(["-hide_banner", "-nostdin", "-i"])
+                .arg(path)
+                .stdout(Stdio::null()),
+            CMD_TIMEOUT,
+        )?;
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
 
         let mut meta = VideoMeta::default();
@@ -122,25 +169,58 @@ impl VideoSource for FfmpegSource {
             let _ = stderr.read_to_string(&mut text);
             text
         });
+        let mut guard = ChildGuard { child, stderr: Some(drain) };
 
-        let mut frame = vec![0u8; (cols * rows * 3) as usize];
-        let mut index = 0u64;
-        loop {
-            match stdout.read_exact(&mut frame) {
-                Ok(_) => {
-                    sink.push(&frame, index as f64 / rate)?;
-                    index += 1;
-                }
-                // 末尾不足一帧的残片直接丢掉：`-t` 截出来的最后一帧本来就可能只写了一半。
-                Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
-                Err(err) => {
-                    let _ = child.kill();
-                    bail!("抽帧失败：{err}");
+        // 读帧放到独立线程，主线程按每帧超时接收：既不阻塞 sink，也能在 ffmpeg 卡死时强杀回收。
+        let frame_size = (cols * rows * 3) as usize;
+        let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>>>(4);
+        let reader = thread::spawn(move || {
+            let mut frame = vec![0u8; frame_size];
+            loop {
+                match stdout.read_exact(&mut frame) {
+                    Ok(_) => {
+                        if tx.send(Ok(frame.clone())).is_err() {
+                            break;
+                        }
+                    }
+                    // 末尾不足一帧的残片直接丢掉：`-t` 截出来的最后一帧本来就可能只写了一半。
+                    Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        break;
+                    }
                 }
             }
+        });
+
+        let mut index = 0u64;
+        let mut read_error = None;
+        loop {
+            match rx.recv_timeout(CMD_TIMEOUT) {
+                Ok(Ok(frame)) => {
+                    if let Err(err) = sink.push(&frame, index as f64 / rate) {
+                        read_error = Some(format!("{err:#}"));
+                        break;
+                    }
+                    index += 1;
+                }
+                Ok(Err(err)) => {
+                    read_error = Some(format!("抽帧失败：{err}"));
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    read_error = Some(format!("ffmpeg 抽帧超时（{}s）", CMD_TIMEOUT.as_secs()));
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
-        let status = child.wait()?;
-        let text = drain.join().unwrap_or_default();
+        let _ = reader.join();
+        if let Some(msg) = read_error {
+            bail!("{msg}");
+        }
+        let status = guard.child.wait()?;
+        let text = guard.stderr.take().map(|h| h.join().unwrap_or_default()).unwrap_or_default();
         if !status.success() || index == 0 {
             bail!("抽帧失败：{}", tail(&text));
         }
@@ -213,12 +293,10 @@ impl VideoSource for FfmpegSource {
 impl FfmpegSource {
     /// 跑一趟 ffmpeg，收下它写到 stdout 的全部内容（`pipe:1` 的产物）。
     fn capture(&self, args: &[String]) -> Result<Vec<u8>> {
-        let output = self
-            .base()
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()?;
+        let output = run_with_timeout(
+            self.base().args(args),
+            CMD_TIMEOUT,
+        )?;
         if !output.status.success() {
             bail!("{}", tail(&String::from_utf8_lossy(&output.stderr)));
         }

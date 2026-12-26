@@ -166,6 +166,13 @@ class VideoEncoder(
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // Rust 侧 NV12 按 BT.601 全范围（Y/UV 0~255）生成，必须显式声明 full range，
+            // 否则播放链按 limited 解释会抬高黑位、画面发灰（R13）。
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SRGB)
+            }
         }
     }
 

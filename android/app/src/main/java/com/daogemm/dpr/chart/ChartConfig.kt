@@ -333,21 +333,42 @@ object ChartConfig {
             val d = v.toDouble()
             // 与桌面端同一套浮点口径：整数不带小数点，其余最多 6 位小数并去掉尾零
             if (d == d.toLong().toDouble()) d.toLong().toString()
-            else String.format("%.6f", d).trimEnd('0').trimEnd('.')
+            // 固定 Locale.US：某些本地化环境会用逗号做小数点，写出非法 TOML（R25）。
+            else String.format(java.util.Locale.US, "%.6f", d).trimEnd('0').trimEnd('.')
         }
         is String -> v.trim().toDoubleOrNull()?.let { numberText(it) }
         else -> null
     }
 
-    private fun tomlString(s: String): String = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    private fun tomlString(s: String): String = buildString {
+        append('"')
+        for (c in s) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c < ' ') append("\\u%04x".format(java.util.Locale.US, c.code)) else append(c)
+            }
+        }
+        append('"')
+    }
 
     /** 极简 TOML 解析：只处理顶层 `key = value`，够读谱面配置用（不含表与数组表）。 */
     private object Toml {
         fun parse(text: String): Map<String, Any> {
             val out = linkedMapOf<String, Any>()
+            var inSection = false
             text.lineSequence().forEach { raw ->
-                val line = raw.trim()
-                if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) return@forEach
+                // 进入 [section] 后所有键都属于该表，不能误当顶层配置（R25）。
+                if (inSection) return@forEach
+                val line = stripInlineComment(raw).trim()
+                if (line.isEmpty() || line.startsWith("#")) return@forEach
+                if (line.startsWith("[")) {
+                    inSection = true
+                    return@forEach
+                }
                 val eq = line.indexOf('=')
                 if (eq <= 0) return@forEach
                 val key = line.substring(0, eq).trim().trim('"')
@@ -355,6 +376,29 @@ object ChartConfig {
                 parseValue(rest)?.let { out[key] = it }
             }
             return out
+        }
+
+        /** 去掉字符串之外的 `#` 行内注释，使 `offset = 0.5 # comment` 合法。 */
+        private fun stripInlineComment(line: String): String {
+            var quoted = false
+            var escaped = false
+            for (i in line.indices) {
+                val c = line[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (c == '\\' && quoted) {
+                    escaped = true
+                    continue
+                }
+                if (c == '"') {
+                    quoted = !quoted
+                    continue
+                }
+                if (c == '#' && !quoted) return line.substring(0, i)
+            }
+            return line
         }
 
         private fun parseValue(text: String): Any? {
