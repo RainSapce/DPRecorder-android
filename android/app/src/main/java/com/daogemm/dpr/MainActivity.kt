@@ -61,6 +61,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     var incoming by mutableStateOf<android.net.Uri?>(null)
         private set
 
+    /** 命令行入口通过静态 Receiver 找到宿主，复用同一条导出队列。 */
+    lateinit var exportQueue: com.daogemm.dpr.engine.ExportQueue
+        private set
+
     fun consumeIncoming() {
         incoming = null
     }
@@ -73,8 +77,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
         // 0) JNI 上下文：ndk-context（VM + Activity 全局引用）与 rustls 的证书校验器都在这步
         //    初始化，`setDataPath` 内部就会用到，必须先于其他 native 调用。
+        instance = this
         NativeEngine.ensureLoaded()
         NativeEngine.warmUp()
+        com.daogemm.dpr.engine.CliBridge.ensureToken(this)
+        exportQueue = com.daogemm.dpr.engine.ExportQueue(this, this)
         Log.i(TAG, "initializeContext ->")
         QuadNative.initializeContext(this)
         Log.i(TAG, "initializeContext <-")
@@ -95,7 +102,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val repo = ChartRepository(this)
         setContent {
             AppTheme {
-                App(this, repo, embedded = embedded)
+                App(this, repo, exportQueue, embedded = embedded)
             }
         }
 
@@ -150,6 +157,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        // 用户刚授予「所有文件访问权限」时补写 CLI token，让 dpr 命令不用重启即可连接。
+        com.daogemm.dpr.engine.CliBridge.ensureToken(this)
         applyPreviewFullscreen()
         QuadNative.activityOnResume()
         QuadNative.libActivityOnResume()
@@ -184,6 +193,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onDestroy() {
         Log.e(TAG, "onDestroy")
+        if (instance === this) instance = null
         QuadNative.libActivityOnDestroy()
         QuadNative.activityOnDestroy()
         QuadNative.releaseContext()
@@ -318,7 +328,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private companion object {
+    companion object {
         const val TAG = "DPRecorder"
+
+        /** 供 CliReceiver 在冷启动后拿到宿主与导出队列。 */
+        @Volatile
+        var instance: MainActivity? = null
     }
 }

@@ -1,0 +1,233 @@
+package com.daogemm.dpr.engine
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.daogemm.dpr.MainActivity
+import com.daogemm.dpr.chart.ChartRepository
+import com.daogemm.dpr.storage.DprPaths
+import com.daogemm.dpr.storage.StorageGate
+import com.daogemm.dpr.ui.RenderConfigData
+import com.daogemm.dpr.ui.RenderPresets
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/**
+ * 命令行渲染桥：Magisk 模块里的 `dpr` 命令通过广播把一份谱面交给本应用，
+ * 复用 [ExportQueue] 的完整导出链路（引擎装载 → 离屏渲染 → 编码 → 混音 → 落盘），
+ * 任务到达终态时把一行 JSON 写回 resultFile，shell 侧据此决定退出码。
+ *
+ * 鉴权用应用生成并写到 `/sdcard/DPRecorder/out/.dpr-cli/token` 的随机 token：
+ * 只有能读到公共存储（adb shell / root / Termux）的调用者才能拿到它，
+ * 避免任意第三方应用发广播触发后台渲染。
+ */
+object CliBridge {
+    const val ACTION_RENDER = "com.daogemm.dpr.CLI_RENDER"
+    private const val PREFS = "dpr_cli"
+    private const val KEY_TOKEN = "token"
+    private const val TAG = "DPR-CLI"
+
+    private val tokenFile: File
+        get() = File(DprPaths.outDir, ".dpr-cli/token")
+
+    /** 生成（或读取）token，并同步到公共目录供 CLI 读取。 */
+    fun ensureToken(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var value = prefs.getString(KEY_TOKEN, null)
+        if (value.isNullOrBlank()) {
+            value = UUID.randomUUID().toString().replace("-", "")
+            prefs.edit().putString(KEY_TOKEN, value).apply()
+        }
+        runCatching {
+            tokenFile.parentFile?.mkdirs()
+            tokenFile.writeText(value)
+        }.onFailure { Log.w(TAG, "写 CLI token 失败（可能尚未授予存储权限）", it) }
+        return value
+    }
+
+    fun token(context: Context): String = ensureToken(context)
+
+    /** 原子写结果 JSON，避免 shell 侧读到半截内容。 */
+    fun writeResult(
+        resultFile: String, jobId: String, status: String,
+        chart: String, output: String, error: String,
+    ) {
+        if (resultFile.isBlank()) return
+        runCatching {
+            val target = File(resultFile)
+            target.parentFile?.mkdirs()
+            val json = JSONObject().apply {
+                put("jobId", jobId)
+                put("status", status)
+                put("chart", chart)
+                put("output", output)
+                put("error", error)
+            }.toString()
+            val tmp = File(target.absolutePath + ".tmp")
+            tmp.writeText(json)
+            if (!tmp.renameTo(target)) {
+                target.writeText(json)
+                tmp.delete()
+            }
+        }.onFailure { Log.e(TAG, "写 CLI 结果失败：$resultFile", it) }
+    }
+
+    /** 广播接收后放到后台线程处理，避免 onReceive 超时 ANR。 */
+    fun handle(app: Context, intent: Intent) {
+        val resultFile = intent.getStringExtra("resultFile").orEmpty()
+        val jobId = intent.getStringExtra("jobId").orEmpty()
+        fun reject(message: String) {
+            Log.e(TAG, "CLI 拒绝：$message")
+            writeResult(resultFile, jobId, "error", "", "", message)
+        }
+        if (resultFile.isBlank()) {
+            Log.e(TAG, "CLI 请求缺少 resultFile")
+            return
+        }
+        if (intent.getStringExtra("token").orEmpty() != token(app)) {
+            reject("CLI token 无效，请确认已安装并启用当前版本的 Magisk CLI 模块")
+            return
+        }
+
+        // 静态注册的 Receiver 可能把应用从冷启动拉起：等 MainActivity 把 JNI 与导出队列准备好。
+        var activity = MainActivity.instance
+        if (activity == null) {
+            runCatching {
+                app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            val deadline = System.currentTimeMillis() + 30_000
+            while (activity == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200)
+                activity = MainActivity.instance
+            }
+        }
+        val main = activity ?: run {
+            reject("应用启动超时，请手动打开 DPRecorder 后重试")
+            return
+        }
+        if (!StorageGate(app) { _, _ -> }.hasAccess()) {
+            reject("请先在 DPRecorder 内授予「所有文件访问权限」，才能读写谱面与输出目录")
+            return
+        }
+
+        val input = intent.getStringExtra("input").orEmpty()
+        val file = File(input)
+        if (input.isBlank() || !file.exists()) {
+            reject("谱面不存在：$input")
+            return
+        }
+        val output = intent.getStringExtra("output").orEmpty()
+        val skipExisting = intent.getBooleanExtra("skipExisting", false)
+        if (skipExisting && output.isNotBlank() && !output.endsWith('/') && File(output).isFile) {
+            writeResult(resultFile, jobId, "skipped", file.name, output, "")
+            return
+        }
+
+        val entry = try {
+            val repo = ChartRepository(app)
+            if (file.isDirectory) repo.probe(file) else repo.take(Uri.fromFile(file))
+        } catch (err: Exception) {
+            reject("谱面校验失败：${err.message ?: err.javaClass.simpleName}")
+            return
+        }
+        val width = intent.getIntExtra("width", 0)
+        val height = intent.getIntExtra("height", 0)
+        val fps = intent.getIntExtra("fps", 0)
+        val quality = intent.getIntExtra("quality", 0)
+        val mime = intent.getStringExtra("mime").orEmpty()
+        val configRaw = intent.getStringExtra("config").orEmpty()
+        val preset = intent.getStringExtra("preset").orEmpty()
+
+        // ExportQueue 操作 Compose 状态与引擎装载，必须在主线程。
+        Handler(Looper.getMainLooper()).post {
+            try {
+                RenderConfigData.load(app)
+                val fmt = RenderConfigData.exportFormat()
+                val w = if (width > 0) width else fmt.width
+                val h = if (height > 0) height else fmt.height
+                val f = if (fps > 0) fps else fmt.fps
+                if (w < 64 || h < 64 || w > RenderConfigData.MAX_EXPORT_WIDTH || h > RenderConfigData.MAX_EXPORT_HEIGHT) {
+                    error("分辨率超出范围：$w x $h")
+                }
+                if (f !in 1..RenderConfigData.MAX_EXPORT_FPS) error("帧率超出范围：$f")
+                val baseSpec = RenderConfigData.exportSpec(w, h, f)
+                val spec = baseSpec.copy(
+                    mime = when (mime.lowercase()) {
+                        "", "avc", "h264" -> android.media.MediaFormat.MIMETYPE_VIDEO_AVC
+                        "hevc", "h265" -> android.media.MediaFormat.MIMETYPE_VIDEO_HEVC
+                        "mpeg4" -> android.media.MediaFormat.MIMETYPE_VIDEO_MPEG4
+                        else -> error("不支持的编码器：$mime")
+                    },
+                    quality = if (quality > 0) quality else baseSpec.quality,
+                )
+
+                val override = JSONObject()
+                if (preset.isNotBlank()) {
+                    val presetEngine = presetEngineJson(app, preset, entry.path)
+                    val keys = presetEngine.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        override.put(k, presetEngine.get(k))
+                    }
+                }
+                if (configRaw.isNotBlank()) {
+                    val cfg = JSONObject(configRaw)
+                    val keys = cfg.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        override.put(k, cfg.get(k))
+                    }
+                }
+
+                val task = ExportTask(
+                    id = "cli_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}",
+                    chart = entry,
+                    spec = spec,
+                    cliOutputPath = output,
+                    cliConfigOverride = override.toString().takeIf { override.length() > 2 }.orEmpty(),
+                    cliResultFile = resultFile,
+                    cliJobId = jobId,
+                )
+                main.exportQueue.enqueueTask(task)
+                Log.i(TAG, "CLI 入队：$jobId ${entry.path} -> ${spec.width}x${spec.height}@${spec.fps}")
+            } catch (err: Exception) {
+                reject("参数或配置错误：${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * 把预设快照（UI 键）换算成引擎配置 JSON，不改动用户当前配置与磁盘设置。
+     */
+    private fun presetEngineJson(context: Context, name: String, chartPath: String): String {
+        if (RenderPresets.snapshot(context, name) == null) error("找不到预设：$name")
+        val backup = HashMap(RenderConfigData.values)
+        try {
+            RenderConfigData.reset()
+            val snap = RenderPresets.snapshot(context, name) ?: JSONObject()
+            val keys = snap.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (RenderConfigData.values.containsKey(k)) RenderConfigData.values[k] = snap.get(k)
+            }
+            return RenderConfigData.engineJsonFor(chartPath, forExport = true)
+        } finally {
+            RenderConfigData.values.clear()
+            RenderConfigData.values.putAll(backup)
+        }
+    }
+}
+
+/** 静态注册的广播入口，供 `am broadcast` 从 shell / Termux 触发。 */
+class CliReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != CliBridge.ACTION_RENDER) return
+        val app = context.applicationContext
+        Thread { CliBridge.handle(app, intent) }.start()
+    }
+}

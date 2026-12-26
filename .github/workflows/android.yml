@@ -16,6 +16,7 @@ on:
       - DPS/prpr-pbc/**
       - DPS/dps-main/**
       - android/**
+      - magisk/**
       - assets/**
       - patches/**
 
@@ -161,3 +162,13 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           compression-level: 0
+
+      - name: 打包 Magisk CLI 模块
+        run: bash magisk/build.sh
+
+      - name: 上传 Magisk CLI 模块
+        uses: actions/upload-artifact@v4
+        with:
+          name: DPRecorder-cli-magisk-${{ github.run_number }}
+          path: magisk/dist/DPRecorder-cli-magisk.zip
+          if-no-files-found: error

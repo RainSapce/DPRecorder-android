@@ -1,0 +1,341 @@
+#!/system/bin/sh
+# DPRecorder Android CLI（Magisk 模块安装到 /system/bin/dpr）
+#
+# 对齐桌面端 DPRecorder 的命令行渲染入口，但复用已安装应用的导出队列：
+#   dpr --render --input <谱面> [选项]
+#   dpr --batch <目录> [选项]
+#   dpr --watch <目录> [选项]
+#
+# 退出码：0 成功，1 失败，2 参数错误，3 因 --skip-existing 跳过。
+# 日志走 stderr；--json 时把应用回写的结果 JSON 原样打到 stdout。
+
+PKG=com.daogemm.dpr
+ACT=com.daogemm.dpr/.MainActivity
+ACTION=com.daogemm.dpr.CLI_RENDER
+OUT_ROOT=/sdcard/DPRecorder/out
+CLI_DIR=$OUT_ROOT/.dpr-cli
+TOKEN_FILE=$CLI_DIR/token
+SEEN_FILE=/data/local/tmp/dpr-watch-seen
+CHART_EXTS="pez zip json pec mc malody chart"
+
+G_OUTPUT=""
+G_CONFIG=""
+G_PRESET=""
+G_WIDTH=0
+G_HEIGHT=0
+G_FPS=0
+G_QUALITY=0
+G_CODEC=""
+G_SKIP=0
+G_JSON=0
+G_TIMEOUT=7200
+TOKEN=""
+
+log() { printf '%s\n' "$*" >&2; }
+
+usage() {
+  cat <<'EOF'
+用法: dpr --render --input <谱面文件/目录> [选项]
+      dpr --batch <目录> [选项]
+      dpr --watch <目录> [选项]
+选项:
+  --input   -i   <路径>      谱面 zip / 目录 / 单文件
+  --output  -o   <路径>      输出文件或目录（默认 /sdcard/DPRecorder/out）
+  --config  -c   <文件|JSON> 引擎配置覆盖（桌面端同款 JSON）
+  --preset       <名字>      应用内保存的渲染预设（可被 --config 叠加）
+  --resolution   <WxH>       导出分辨率（默认取应用设置 1920x1080）
+  --width/--height <整数>    单独指定宽 / 高
+  --fps          <整数>      导出帧率（默认取应用设置 60）
+  --quality      <整数>      编码器质量参数
+  --codec        <avc|hevc|mpeg4> 视频编码器
+  --skip-existing            产物已存在时跳过（退出码 3）
+  --json                     结果以一行 JSON 写到 stdout（日志走 stderr）
+  --timeout      <秒>        等待单张导出完成的上限（默认 7200）
+  --version -V               版本号
+  --help    -h               帮助
+退出码: 0 成功，1 失败，2 参数错误，3 因 --skip-existing 跳过
+EOF
+}
+
+json_field() {
+  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$2" | head -n 1
+}
+
+is_number() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+is_chart_ext() {
+  low=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  for e in $CHART_EXTS; do
+    [ "$low" = "$e" ] && return 0
+  done
+  return 1
+}
+
+# 拉起应用并等待它把 CLI token 写到公共目录（首次需要授予所有文件访问权限）。
+ensure_app() {
+  am start -n "$ACT" >/dev/null 2>&1 || true
+  i=0
+  while [ ! -s "$TOKEN_FILE" ]; do
+    i=$((i + 1))
+    [ "$i" -ge 30 ] && break
+    sleep 1
+  done
+  if [ ! -s "$TOKEN_FILE" ]; then
+    log "错误：无法连接 DPRecorder（30 秒内没有生成 CLI token）。请先打开应用并授予「所有文件访问权限」。"
+    return 1
+  fi
+  TOKEN=$(tr -d '\r\n ' < "$TOKEN_FILE")
+  [ -n "$TOKEN" ] || {
+    log "错误：CLI token 为空"
+    return 1
+  }
+  return 0
+}
+
+# 渲染一张谱面，等待应用写回结果文件并映射到桌面端退出码。
+render_one() {
+  input=$1
+  if [ ! -e "$input" ]; then
+    log "错误：谱面不存在：$input"
+    return 1
+  fi
+  job="c$$_$(date +%s)_$RANDOM"
+  result="$CLI_DIR/$job.json"
+  rm -f "$result" "$result.tmp"
+
+  set -- -a "$ACTION" -p "$PKG" \
+    --es token "$TOKEN" \
+    --es input "$input" \
+    --es resultFile "$result" \
+    --es jobId "$job"
+  [ -n "$G_OUTPUT" ] && set -- "$@" --es output "$G_OUTPUT"
+  [ -n "$G_CONFIG" ] && set -- "$@" --es config "$G_CONFIG"
+  [ -n "$G_PRESET" ] && set -- "$@" --es preset "$G_PRESET"
+  [ "$G_WIDTH" -gt 0 ] && set -- "$@" --ei width "$G_WIDTH"
+  [ "$G_HEIGHT" -gt 0 ] && set -- "$@" --ei height "$G_HEIGHT"
+  [ "$G_FPS" -gt 0 ] && set -- "$@" --ei fps "$G_FPS"
+  [ "$G_QUALITY" -gt 0 ] && set -- "$@" --ei quality "$G_QUALITY"
+  [ -n "$G_CODEC" ] && set -- "$@" --es mime "$G_CODEC"
+  [ "$G_SKIP" = 1 ] && set -- "$@" --ez skipExisting true
+
+  if ! am broadcast "$@" >/dev/null 2>&1; then
+    log "错误：发送渲染广播失败（应用是否安装？）"
+    rm -f "$result"
+    return 1
+  fi
+
+  elapsed=0
+  while [ ! -s "$result" ]; do
+    sleep 1
+    elapsed=$((elapsed + 1))
+    if [ "$elapsed" -ge "$G_TIMEOUT" ]; then
+      log "错误：等待导出结果超时（${G_TIMEOUT}s）：$input"
+      rm -f "$result"
+      return 1
+    fi
+  done
+
+  status=$(json_field status "$result")
+  error=$(json_field error "$result")
+  output=$(json_field output "$result")
+  chart=$(json_field chart "$result")
+  if [ "$G_JSON" = 1 ]; then
+    cat "$result"
+    printf '\n'
+  fi
+  rm -f "$result"
+
+  case "$status" in
+    done)
+      log "完成：${chart:-$input} -> ${output:-$OUT_ROOT}"
+      return 0
+      ;;
+    skipped)
+      log "跳过（产物已存在）：$input"
+      return 3
+      ;;
+    *)
+      log "失败：$input — ${error:-未知原因}"
+      return 1
+      ;;
+  esac
+}
+
+MODE=""
+TARGET=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --render|-r|render) MODE=render ;;
+    --batch|batch)
+      MODE=batch
+      [ $# -ge 2 ] || { log "错误：--batch 需要目录参数"; exit 2; }
+      TARGET=$2
+      shift
+      ;;
+    --watch|watch)
+      MODE=watch
+      [ $# -ge 2 ] || { log "错误：--watch 需要目录参数"; exit 2; }
+      TARGET=$2
+      shift
+      ;;
+    --help|-h|help|-help|/help|\?) usage; exit 0 ;;
+    --version|-V|-v|version) echo "DPRecorder CLI (Android) 1.0.0"; exit 0 ;;
+    --input|-i)
+      [ $# -ge 2 ] || { log "错误：--input 需要路径参数"; exit 2; }
+      TARGET=$2
+      shift
+      ;;
+    --output|-o)
+      [ $# -ge 2 ] || { log "错误：--output 需要路径参数"; exit 2; }
+      G_OUTPUT=$2
+      shift
+      ;;
+    --config|-c)
+      [ $# -ge 2 ] || { log "错误：--config 需要参数"; exit 2; }
+      if [ -f "$2" ]; then G_CONFIG=$(cat "$2"); else G_CONFIG=$2; fi
+      shift
+      ;;
+    --preset)
+      [ $# -ge 2 ] || { log "错误：--preset 需要名字"; exit 2; }
+      G_PRESET=$2
+      shift
+      ;;
+    --resolution)
+      [ $# -ge 2 ] || { log "错误：--resolution 需要 WxH"; exit 2; }
+      case "$2" in
+        *x*) G_WIDTH=${2%%x*}; G_HEIGHT=${2##*x} ;;
+        *X*) G_WIDTH=${2%%X*}; G_HEIGHT=${2##*X} ;;
+        *×*) G_WIDTH=${2%%×*}; G_HEIGHT=${2##*×} ;;
+        *) log "错误：分辨率格式应为 WxH：$2"; exit 2 ;;
+      esac
+      shift
+      ;;
+    --width)
+      [ $# -ge 2 ] || { log "错误：--width 需要整数"; exit 2; }
+      G_WIDTH=$2
+      shift
+      ;;
+    --height)
+      [ $# -ge 2 ] || { log "错误：--height 需要整数"; exit 2; }
+      G_HEIGHT=$2
+      shift
+      ;;
+    --fps)
+      [ $# -ge 2 ] || { log "错误：--fps 需要整数"; exit 2; }
+      G_FPS=$2
+      shift
+      ;;
+    --quality)
+      [ $# -ge 2 ] || { log "错误：--quality 需要整数"; exit 2; }
+      G_QUALITY=$2
+      shift
+      ;;
+    --codec)
+      [ $# -ge 2 ] || { log "错误：--codec 需要参数"; exit 2; }
+      G_CODEC=$2
+      shift
+      ;;
+    --skip-existing) G_SKIP=1 ;;
+    --json) G_JSON=1 ;;
+    --timeout)
+      [ $# -ge 2 ] || { log "错误：--timeout 需要秒数"; exit 2; }
+      G_TIMEOUT=$2
+      shift
+      ;;
+    *) log "未知参数：$1"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+for v in "$G_WIDTH" "$G_HEIGHT" "$G_FPS" "$G_QUALITY" "$G_TIMEOUT"; do
+  if [ "$v" != 0 ] && ! is_number "$v"; then
+    log "错误：数值参数必须是非负整数：$v"
+    exit 2
+  fi
+done
+
+if [ -z "$MODE" ]; then
+  usage >&2
+  exit 2
+fi
+
+case "$G_CODEC" in
+  ''|avc|h264) G_CODEC=avc ;;
+  hevc|h265) G_CODEC=hevc ;;
+  mpeg4) G_CODEC=mpeg4 ;;
+  *) log "错误：不支持的编码器：$G_CODEC"; exit 2 ;;
+esac
+
+ensure_app || exit 1
+
+if [ "$MODE" = render ]; then
+  if [ -z "$TARGET" ]; then
+    log "错误：缺少 --input"
+    usage >&2
+    exit 2
+  fi
+  render_one "$TARGET"
+  exit $?
+fi
+
+if [ ! -d "$TARGET" ]; then
+  log "错误：不是目录：$TARGET"
+  exit 2
+fi
+
+# 目录里的谱面文件，按名字排序（与桌面端 cli.rs 一致，日志好对照）。
+LIST=$(mktemp /data/local/tmp/dpr-list.XXXXXX)
+ls -1 "$TARGET" | sort | while IFS= read -r name; do
+  [ -f "$TARGET/$name" ] || continue
+  ext=${name##*.}
+  if is_chart_ext "$ext"; then
+    printf '%s\n' "$TARGET/$name"
+  fi
+done > "$LIST"
+
+if [ "$MODE" = batch ]; then
+  total=0
+  failed=0
+  skipped=0
+  while IFS= read -r chart; do
+    total=$((total + 1))
+    render_one "$chart"
+    rc=$?
+    [ "$rc" = 1 ] && failed=$((failed + 1))
+    [ "$rc" = 3 ] && skipped=$((skipped + 1))
+  done < "$LIST"
+  rm -f "$LIST"
+  log "[批量] 结束：共 $total 张，失败 $failed 张，跳过 $skipped 张"
+  [ "$failed" -gt 0 ] && exit 1
+  exit 0
+fi
+
+# --watch：记下「路径 + mtime」，只渲新增或改动过的谱面。
+[ -f "$SEEN_FILE" ] || : > "$SEEN_FILE"
+log "[监视] 等待新谱面：${G_SKIP:+--skip-existing }$TARGET"
+while :; do
+  while IFS= read -r chart; do
+    mtime=$(stat -c %Y "$chart" 2>/dev/null || echo 0)
+    key="$chart|$mtime"
+    if grep -Fqx "$key" "$SEEN_FILE"; then
+      continue
+    fi
+    # 渲染前记录，渲染期间被改写的文件下一轮还会再渲（同桌面端 cli.rs）。
+    printf '%s\n' "$key" >> "$SEEN_FILE"
+    render_one "$chart" || true
+  done < "$LIST"
+  sleep 2
+  ls -1 "$TARGET" | sort | while IFS= read -r name; do
+    [ -f "$TARGET/$name" ] || continue
+    ext=${name##*.}
+    if is_chart_ext "$ext"; then
+      printf '%s\n' "$TARGET/$name"
+    fi
+  done > "$LIST"
+done

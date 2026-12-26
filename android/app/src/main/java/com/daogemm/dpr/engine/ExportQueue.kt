@@ -54,6 +54,14 @@ data class ExportTask(
     var audioOffsetSec: Double = 0.0,
     /** 画面编完、正在用 ffmpeg 混音轨。仍然算「导出中」，只是不再出帧。 */
     var muxing: Boolean = false,
+    /** CLI 指定的输出文件 / 目录（空串 = 走默认 /sdcard/DPRecorder/out + 文件名格式）。 */
+    var cliOutputPath: String = "",
+    /** CLI `--config` / `--preset` 的引擎配置覆盖 JSON（空串 = 不覆盖）。 */
+    var cliConfigOverride: String = "",
+    /** CLI 结果回报文件路径（空串 = 界面任务，不回写）。 */
+    var cliResultFile: String = "",
+    /** CLI jobId，原样回写到结果 JSON。 */
+    var cliJobId: String = "",
 )
 
 /**
@@ -146,6 +154,15 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             lastId = task.id
         }
         if (entries.isNotEmpty()) epoch += 1
+        save()
+        startNext()
+    }
+
+    /** 命令行入口：入队一条已构造好的任务（与界面导出共用同一条串行管线）。 */
+    fun enqueueTask(task: ExportTask) {
+        tasks.add(task)
+        lastId = task.id
+        epoch += 1
         save()
         startNext()
     }
@@ -397,12 +414,16 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             cleanupTemp(task)
             return OutputResult(null, err)
         }
-        // 成片与所有工具产物一样落到 /sdcard/DPRecorder/out，再扫进媒体库供相册/文件管理器打开。
-        val outFile = runCatching { DprPaths.uniqueFile(formatFileName(task), "mp4") }.getOrNull()
+        // 成片与所有工具产物一样落到 /sdcard/DPRecorder/out（CLI 指定 --output 时按指定路径），
+        // 再扫进媒体库供相册/文件管理器打开。
+        val outFile = runCatching {
+            if (task.cliOutputPath.isNotBlank()) resolveCliOutput(task)
+            else DprPaths.uniqueFile(formatFileName(task), "mp4")
+        }.getOrNull()
         if (outFile == null) {
             finalFile.delete()
             cleanupTemp(task)
-            return OutputResult(null, "无法创建输出文件（${DprPaths.DISPLAY_OUT}），请授予所有文件访问权限")
+            return OutputResult(null, "无法创建输出文件（${task.cliOutputPath.ifBlank { DprPaths.DISPLAY_OUT }}），请授予所有文件访问权限")
         }
         val uri = runCatching {
             finalFile.inputStream().buffered().use { input ->
@@ -420,6 +441,28 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         video.delete()
         if (task.tempSfx.isNotBlank()) runCatching { java.io.File(task.tempSfx).delete() }
         return OutputResult(uri, null)
+    }
+
+    /**
+     * CLI `--output` 的落点：路径以 `/` 结尾或本就是目录 → 在目录内同名避让；
+     * 否则视为精确文件路径（父目录不存在就创建，已存在则覆盖，与桌面端一致）。
+     */
+    private fun resolveCliOutput(task: ExportTask): java.io.File {
+        val raw = task.cliOutputPath.trim()
+        val target = java.io.File(raw)
+        if (raw.endsWith('/') || target.isDirectory) {
+            if (!target.isDirectory && !target.mkdirs()) error("无法创建输出目录 ${target.absolutePath}")
+            if (!target.canWrite()) error("输出目录 ${target.absolutePath} 不可写")
+            val stem = DprPaths.safeName(formatFileName(task).substringBeforeLast('.'))
+            var candidate = java.io.File(target, "$stem.mp4")
+            var i = 1
+            while (candidate.exists()) candidate = java.io.File(target, "${stem}_${i++}.mp4")
+            return candidate
+        }
+        val parent = target.parentFile ?: error("输出路径必须是绝对路径：$raw")
+        if (!parent.isDirectory && !parent.mkdirs()) error("无法创建输出目录 ${parent.absolutePath}")
+        if (!parent.canWrite()) error("输出目录 ${parent.absolutePath} 不可写")
+        return target
     }
 
     /** 混音频结束：更新任务状态、收通知、接着跑下一条。 */
@@ -456,8 +499,22 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         startNext()
     }
 
+    /** CLI 任务到达终态时把结果写到回报文件，shell 侧轮询它决定退出码。 */
+    private fun reportCli(task: ExportTask, status: String, error: String) {
+        if (task.cliResultFile.isBlank()) return
+        val output = task.outputUri.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                val uri = Uri.parse(raw)
+                if (uri.scheme == "file") uri.path?.let { DprPaths.displayPath(java.io.File(it)) } ?: raw
+                else raw
+            }.getOrDefault(raw)
+        }.orEmpty()
+        CliBridge.writeResult(task.cliResultFile, task.cliJobId, status, task.chart.name, output, error)
+    }
+
     /** 收尾通知：队列空了才收，否则留给下一条 begin 覆盖。 */
     private fun notifyFinished(task: ExportTask, status: ExportStatus, reason: String) {
+        reportCli(task, status.name.lowercase(), if (status == ExportStatus.FAILED) reason else "")
         val hasNext = tasks.any { it.status == ExportStatus.QUEUED }
         if (hasNext) return
         isExporting = false
@@ -504,7 +561,23 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
         val task = tasks[i]
         pendingId = task.id
         tasks[i] = task.copy(status = ExportStatus.LOADING, frame = 0, total = 0, error = "")
-        val json = com.daogemm.dpr.ui.RenderConfigData.engineJsonFor(task.chart.path, forExport = true)
+        val baseJson = com.daogemm.dpr.ui.RenderConfigData.engineJsonFor(task.chart.path, forExport = true)
+        // CLI `--config` / `--preset` 只覆盖这一条任务的引擎配置，不污染用户界面配置；
+        // 导出语义（autoplay / interactive）始终强制，避免覆盖项把暂停按钮带进成片。
+        val json = if (task.cliConfigOverride.isBlank()) baseJson else runCatching {
+            val merged = JSONObject(baseJson)
+            val ov = JSONObject(task.cliConfigOverride)
+            val keys = ov.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                merged.put(k, ov.get(k))
+            }
+            merged.put("autoplay", true)
+            merged.put("interactive", false)
+            merged.toString()
+        }.onFailure {
+            Log.w("ExportQueue", "CLI 配置覆盖解析失败，回退默认配置", it)
+        }.getOrDefault(baseJson)
         val cfg = com.daogemm.dpr.ui.RenderConfigData
         val start = cfg.parseTime("playStartTime")
         val end = cfg.parseTime("playEndTime")
@@ -538,6 +611,7 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
             val t = tasks[i]
             deleteOutputUri(t.outputUri)
             tasks[i] = t.copy(status = ExportStatus.FAILED, error = message, finishedAt = System.currentTimeMillis())
+            reportCli(tasks[i], "error", message)
         }
     }
 
@@ -610,6 +684,10 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                 put("durationSec", t.durationSec)
                 put("createdAt", t.createdAt)
                 put("finishedAt", t.finishedAt)
+                put("cliOutputPath", t.cliOutputPath)
+                put("cliConfigOverride", t.cliConfigOverride)
+                put("cliResultFile", t.cliResultFile)
+                put("cliJobId", t.cliJobId)
             })
         }
         prefs.edit().putString("tasks", arr.toString()).putString("lastId", lastId).apply()
@@ -662,7 +740,19 @@ class ExportQueue(private val activity: MainActivity, private val context: Conte
                         finishedAt = o.optLong("finishedAt"),
                         tempVideo = o.optString("tempVideo"),
                         durationSec = o.optDouble("durationSec", 0.0),
-                    )
+                        cliOutputPath = o.optString("cliOutputPath"),
+                        cliConfigOverride = o.optString("cliConfigOverride"),
+                        cliResultFile = o.optString("cliResultFile"),
+                        cliJobId = o.optString("cliJobId"),
+                    ).also { restored ->
+                        // 进程重启后未完成的 CLI 任务必须立即回报失败，否则 shell 侧会一直轮询到超时。
+                        if (normalized == ExportStatus.FAILED && restored.cliResultFile.isNotBlank()) {
+                            CliBridge.writeResult(
+                                restored.cliResultFile, restored.cliJobId, "error",
+                                restored.chart.name, "", restored.error.ifBlank { "应用重启，任务中断" },
+                            )
+                        }
+                    }
                 )
             }
             lastId = prefs.getString("lastId", null)

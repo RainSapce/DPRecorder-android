@@ -108,7 +108,12 @@ class PlaySession {
  * 主进程的引擎实例现在只负责离线导出（`ExportQueue`），画面平时是黑的，Compose 界面盖在上面。
  */
 @Composable
-fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false) {
+fun App(
+    activity: MainActivity,
+    repo: ChartRepository,
+    exportQueue: ExportQueue,
+    embedded: Boolean = false,
+) {
     var route by remember { mutableStateOf<Route>(Route.Render) }
     val context = LocalContext.current
 
@@ -149,10 +154,9 @@ fun App(activity: MainActivity, repo: ChartRepository, embedded: Boolean = false
         }
     }
 
-    // 视频导出队列：单曲与批量共用，引擎同一时刻只渲一份谱面。
-    val exportQueue = remember { ExportQueue(activity, context) }
+    // 视频导出队列：单曲、批量与命令行共用，由 MainActivity 持有，引擎同一时刻只渲一份谱面。
 
-    // 通知栏的「取消」直接落到当前队列上（队列是 per-composition 的，所以在这里挂）
+    // 通知栏的「取消」直接落到当前队列上
     androidx.compose.runtime.DisposableEffect(exportQueue) {
         com.daogemm.dpr.RenderService.onCancel = { exportQueue.cancelActive() }
         onDispose { com.daogemm.dpr.RenderService.onCancel = null }

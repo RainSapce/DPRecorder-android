@@ -1,0 +1,6 @@
+id=dpr_cli
+name=DPRecorder CLI
+version=1.0.0
+versionCode=100
+author=RainSpace
+description=DPRecorder 命令行渲染工具：/system/bin/dpr 支持 --render / --batch / --watch，复用应用导出队列，输出到 /sdcard/DPRecorder/out

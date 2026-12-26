@@ -178,7 +178,7 @@ class ChartRepository(private val context: Context) {
      * 交给引擎严格校验并读出元信息（和游玩时看到的一致），Kotlin 不重复实现 YAML / 谱面解析。
      * 校验不过时抛 [IllegalArgumentException]，message 是引擎给出的具体中文原因。
      */
-    private fun probe(file: File): ChartEntry {
+    fun probe(file: File): ChartEntry {
         val json = NativeEngine.probeChart(file.absolutePath)
         val o = runCatching { JSONObject(json) }.getOrElse { throw IllegalArgumentException("读不出谱面校验结果：$json") }
         if (o.has("error")) throw IllegalArgumentException(o.optString("error").ifBlank { "不是有效的谱面" })

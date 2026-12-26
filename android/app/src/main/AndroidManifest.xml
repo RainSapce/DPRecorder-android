@@ -112,6 +112,19 @@
             android:exported="false" />
 
         <!--
+          命令行渲染入口：Magisk 模块里的 `dpr` 命令通过 `am broadcast` 投递单张谱面。
+          必须 exported=true 才能接收 shell / Termux 的广播；用应用写到公共目录的随机
+          token 做鉴权，避免任意第三方应用触发后台渲染（见 CliBridge.kt）。
+        -->
+        <receiver
+            android:name=".engine.CliReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.daogemm.dpr.CLI_RENDER" />
+            </intent-filter>
+        </receiver>
+
+        <!--
           游玩 / 预览页：跑在独立进程（`:play`，见 `PlayActivity.kt`）。
 
           Android 上每个进程各有一份 `dps_engine`（静态状态、GL 线程、EGL 上下文都互不相干），

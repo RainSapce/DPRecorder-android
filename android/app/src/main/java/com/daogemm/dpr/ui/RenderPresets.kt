@@ -68,6 +68,10 @@ object RenderPresets {
         RenderConfigData.save(context)
     }
 
+    /** 读取预设 [name] 的配置快照（不改动当前配置）；不存在返回 null。 */
+    fun snapshot(context: Context, name: String): JSONObject? =
+        if (name == DEFAULT) JSONObject() else read(context)[name]
+
     fun delete(context: Context, name: String): Boolean {
         if (name == DEFAULT) return false
         val presets = read(context)
