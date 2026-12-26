@@ -39,7 +39,7 @@ impl Curve {
 
         let resolution = self.resolution.max(1);
         let step_f32 = 1.0 / resolution as f32;
-        let mut x = 0.0;
+        let mut x: f32 = 0.0;
         let mut points = Vec::with_capacity(resolution * self.points.len().saturating_sub(1));
 
         for curve_part in self.points.windows(2) {
