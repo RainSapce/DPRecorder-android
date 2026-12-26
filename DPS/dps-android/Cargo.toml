@@ -29,6 +29,8 @@ nalgebra = "*"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
+# 导出帧转换复用全局线程池，避免每帧重建最多 8 条 OS 线程（R22）。
+rayon = "1.7"
 tracing = "0.1.37"
 tokio = { version = "1.23", features = ["rt-multi-thread"] }
 # 噪域播放器的谱面包需要边生成边压缩（谱面 JSON 有几十 MB，不能先落盘再打包）

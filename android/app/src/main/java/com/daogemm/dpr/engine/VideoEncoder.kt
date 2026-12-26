@@ -170,8 +170,9 @@ class VideoEncoder(
             // 否则播放链按 limited 解释会抬高黑位、画面发灰（R13）。
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SRGB)
+                // 色彩标准按 BT.601（值 1）、transfer 按 sRGB（值 3），与 Rust 侧公式一致。
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, 1)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, 3)
             }
         }
     }

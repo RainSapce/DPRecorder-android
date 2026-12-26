@@ -341,7 +341,8 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
     let rgba_addr = rgba.as_ptr() as usize;
     let yuv_addr = yuv.as_mut_ptr() as usize;
 
-    thread::scope(|s| {
+    // 复用 rayon 全局线程池；原先每帧 thread::scope + spawn 最多 8 条 OS 线程（R22）。
+    rayon::scope(|s| {
         for chunk_start in (0..h).step_by(rows_per_chunk) {
             let chunk_end = (chunk_start + rows_per_chunk).min(h);
             s.spawn(move || {
@@ -357,8 +358,8 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
                     let dst1 = (row + 1) * w;
                     // 先把这两行的 Y 整行算完（aarch64 上是 NEON，一次 16 像素）。
                     // 亮度占全部像素，是这趟转换最重的一段；单独成一行还能顺序写，
-                    // 比和色度挤在同一个 2×2 循环里更 cache 友好。色度回头从 Y
-                    // 平面把量化后的值读回来，不用重算。
+                    // 比和色度挤在同一个 2×2 循环里更 cache 友好。色度用量化前的浮点 Y
+                    // 参与计算，避免 8-bit 回读误差。
                     unsafe {
                         y_row(rgba.add(src0), yuv.add(dst0), w);
                         y_row(rgba.add(src1), yuv.add(dst1), w);
@@ -372,8 +373,14 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
                         let p10 = src1 + col * 4;
                         let p11 = p10 + 4;
 
-                        // 色度只要 R/B 和 Y —— Y 在上面那两行里已经量化写好了，
-                        // 直接读回来用，不再重算一遍亮度。
+                        // 色度用量化前的浮点 Y（与 y_row 同一系数），避免从 8-bit Y 平面回读
+                        // 带来的暗部 / 高饱和边缘色度误差（R31）。
+                        let yf = |p: usize| unsafe {
+                            (77.0 * *rgba.add(p) as f32
+                                + 150.0 * *rgba.add(p + 1) as f32
+                                + 29.0 * *rgba.add(p + 2) as f32
+                                + 128.0) / 256.0
+                        };
                         let (r00, r01, r10, r11) = unsafe {
                             (
                                 *rgba.add(p00) as f32,
@@ -390,14 +397,7 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
                                 *rgba.add(p11 + 2) as f32,
                             )
                         };
-                        let (y00, y01, y10, y11) = unsafe {
-                            (
-                                *yuv.add(dst0 + col) as f32,
-                                *yuv.add(dst0 + col + 1) as f32,
-                                *yuv.add(dst1 + col) as f32,
-                                *yuv.add(dst1 + col + 1) as f32,
-                            )
-                        };
+                        let (y00, y01, y10, y11) = (yf(p00), yf(p01), yf(p10), yf(p11));
 
                         // 2×2 下采样取均值，BT.601 全范围（和原来的公式同一个常数）
                         let u = ((b00 - y00) + (b01 - y01) + (b10 - y10) + (b11 - y11))

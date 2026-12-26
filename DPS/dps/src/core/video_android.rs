@@ -86,6 +86,8 @@ pub struct AndroidVideo {
     next_frame: jmethodID,
     close: jmethodID,
     get_last_pts: jmethodID,
+    get_width: jmethodID,
+    get_height: jmethodID,
     width: u32,
     height: u32,
     duration: f64,
@@ -189,6 +191,8 @@ impl AndroidVideo {
                 next_frame,
                 close,
                 get_last_pts,
+                get_width,
+                get_height,
                 width,
                 height,
                 duration: duration_us as f64 / 1e6,
@@ -218,6 +222,7 @@ impl VideoSource for AndroidVideo {
                 return;
             }
             let Some(call_obj) = jf!(env, CallObjectMethodA) else { return };
+            let Some(call_int) = jf!(env, CallIntMethodA) else { return };
             let Some(call_long) = jf!(env, CallLongMethodA) else { return };
             let Some(get_len) = jf!(env, GetArrayLength) else { return };
             let Some(get_elems) = jf!(env, GetByteArrayElements) else { return };
@@ -236,6 +241,20 @@ impl VideoSource for AndroidVideo {
             }
             if arr.is_null() {
                 return;
+            }
+
+            // 输出格式变化后 Kotlin 侧可能更新了尺寸，同步刷新 Rust 侧的平面切分布局（R21）。
+            let no_args: [jvalue; 0] = [];
+            let w = call_int(env, self.jobj, self.get_width, no_args.as_ptr()) as u32;
+            let h = call_int(env, self.jobj, self.get_height, no_args.as_ptr()) as u32;
+            if let Some(msg) = take_exception(env) {
+                tracing::warn!("背景视频读取尺寸失败：{msg}");
+                delete_local(env, arr as jobject);
+                return;
+            }
+            if w > 0 && h > 0 {
+                self.width = w;
+                self.height = h;
             }
 
             let len = get_len(env, arr) as usize;
