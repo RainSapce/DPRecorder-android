@@ -3394,8 +3394,9 @@ impl Scene for GameScene {
             res.note_pos_map.clear();
         }
         // 打击特效（`emitter`）与坏键标记跟谱面同一层：拖影下必须画进累积缓冲。
-        // 若这里回落到默认 framebuffer（拖影没有 `chart_target`，旧写法就会回落到屏幕），
-        // 它们画在屏幕上、随后被整块拷屏的累积画面盖掉 —— 拖影下看不到打击特效就是这个原因。
+        // 与 DPR 桌面端统一：粒子在 `chart_onto()` 阶段绘制，随后随附加着色器 / MSAA 解析 /
+        // 整帧 blit 一起进入输出目标（导出时即导出 FBO）。不在 blit 之后另起一趟补画粒子，
+        // 否则会绕过离屏特效、MSAA 与同一套相机/视口，成片里粒子与音符错位或掉帧。
         self.gl.quad_gl.render_pass(res.chart_onto().map(|it| it.render_pass));
 
         self.bad_notes.retain(|dummy| dummy.render(res));
@@ -3403,7 +3404,8 @@ impl Scene for GameScene {
         // 墙钟 dt 就会小于视频帧步长，打击特效在成片里消散得比正常播放慢一截。
         // 导出循环开渲前写入了 `export_frame_dt = 1/fps`，直接用固定帧步长：与视频帧率
         // 严格一致，不受 `res.time` 偶发跳变（暂停/恢复、跳帧）影响；万一没写入才退回
-        // 用相邻两帧的谱面时间差。
+        // 用相邻两帧的谱面时间差。实时路径同样 clamp，避免暂停 / 切后台恢复后的大 dt
+        // 把存活粒子一帧清光。
         let dt = if res.export_target.is_some() {
             let prev = std::mem::replace(&mut self.export_prev_time, Some(res.time));
             let step = res.export_frame_dt;
@@ -3414,28 +3416,13 @@ impl Scene for GameScene {
             }
         } else {
             let t = tm.real_time();
-            (t - std::mem::replace(&mut self.last_update_time, t)) as f32
+            (t - std::mem::replace(&mut self.last_update_time, t)).clamp(0., 0.2) as f32
         };
-        // 导出时打击特效不再画进 `chart_target`，统一等整帧 blit 进导出 FBO 之后直接补画
-        // 上去（见下面 `deferred_particle_dt`）。以前只对 2K+ 这么做：粒子画进 `chart_target`
-        // 后要经过附加着色器 / FXAA 的乒乓换面、多重采样解析与逐帧缓冲切换，1080P 走这套
-        // 路径时粒子帧容易与视频帧错位（成片里只有打击特效显得掉帧/缺帧）；直接画到导出
-        // FBO 上，每一帧的打击特效都由当帧固定 `dt` 推进后画出、且不受离屏管线影响。
-        // 拖影 / 鬼影（累积模式）仍走 `keep_target`：粒子要参与残影累积，不能绕过 blit。
-        let deferred_particle_dt = if res.config.particle
-            && exporting
-            && !accumulate
-            && self.rizline.is_none()
-        {
-            Some(dt)
-        } else {
-            if res.config.particle && self.rizline.is_none() {
-                res.emitter.draw(dt);
-                // 「Milthm UI」的散射细条与命中圈同一层（拖影下一起进累积缓冲）。
-                res.draw_milthm_scatter(dt);
-            }
-            None
-        };
+        if res.config.particle && self.rizline.is_none() {
+            res.emitter.draw(dt);
+            // 「Milthm UI」的散射细条与命中圈同一层（拖影下一起进累积缓冲）。
+            res.draw_milthm_scatter(dt);
+        }
 
         if !res.no_effect {
             set_camera(&Camera2D {
@@ -3729,27 +3716,6 @@ impl Scene for GameScene {
                 crate::diag!("export blit FAILED: chart {cw}x{ch} -> export {ew}x{eh}");
             }
         }
-        // 导出：谱面整帧已经 blit 进导出 FBO，这里把打击特效直接补画到导出 FBO
-        // （所有导出分辨率都走这里；拖影 / 鬼影已在上面随累积帧一起 blit）。
-        if let Some(dt) = deferred_particle_dt {
-            if let Some(export) = self.res.export_target {
-                set_camera(&Camera2D {
-                    zoom: chart_zoom,
-                    viewport: chart_viewport,
-                    rotation: angle.to_degrees(),
-                    render_target: Some(export),
-                    ..Default::default()
-                });
-                self.gl.quad_gl.render_pass(Some(export.render_pass));
-                if self.res.time < 0.02 {
-                    crate::diag!("export particle pass: t={:.3} dt={:.5} live={}", self.res.time, dt, self.res.emitter.live_count());
-                }
-                self.res.emitter.draw(dt);
-                self.res.draw_milthm_scatter(dt);
-                self.gl.flush();
-            }
-        }
-
         // 把本帧的成品定格成下一帧要铺回来的「上一帧」。
         if ghost {
             self.ghost_started = true;

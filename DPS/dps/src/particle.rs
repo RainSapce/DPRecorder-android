@@ -37,13 +37,18 @@ impl Curve {
             unimplemented!()
         }
 
-        let step_f32 = 1.0 / self.resolution as f32;
+        let resolution = self.resolution.max(1);
+        let step_f32 = 1.0 / resolution as f32;
         let mut x = 0.0;
-        let mut points = Vec::with_capacity(self.resolution);
+        let mut points = Vec::with_capacity(resolution * self.points.len().saturating_sub(1));
 
         for curve_part in self.points.windows(2) {
             let start = curve_part[0];
             let end = curve_part[1];
+            if end.0 <= start.0 || !end.0.is_finite() || !start.0.is_finite() {
+                continue;
+            }
+            x = x.max(start.0);
 
             while x <= end.0 {
                 let t = (x - start.0) / (end.0 - start.0);
@@ -64,9 +69,15 @@ pub struct BatchedCurve {
 
 impl BatchedCurve {
     fn get(&self, t: f32) -> f32 {
-        let t_scaled = t * self.points.len() as f32;
-        let previous_ix = (t_scaled as usize).min(self.points.len() - 1);
-        let next_ix = (previous_ix + 1).min(self.points.len() - 1);
+        // 空曲线 / 非法生命周期进度返回 1.0（保持原尺寸），别让曲线采样下溢 panic。
+        if self.points.is_empty() || !t.is_finite() {
+            return 1.0;
+        }
+        let t = t.clamp(0., 1.);
+        let last = self.points.len() - 1;
+        let t_scaled = t * last as f32;
+        let previous_ix = (t_scaled as usize).min(last);
+        let next_ix = (previous_ix + 1).min(last);
         let previous = self.points[previous_ix];
         let next = self.points[next_ix];
 
@@ -669,6 +680,10 @@ impl Emitter {
                 .build_bindings(ctx, self.bindings.vertex_buffers[1], self.config.texture);
             self.mesh_dirty = false;
         }
+        // 导出暂停 / 时钟跳变可能出现非法 dt；绝不能让 NaN / 负步长污染粒子池。
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         if self.config.emitting {
             self.time_passed += dt;
 
@@ -959,5 +974,43 @@ mod post_processing_shader {
             images: vec!["tex".to_string()],
             uniforms: UniformBlockLayout { uniforms: vec![] },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_curve_returns_neutral_scale() {
+        let curve = Curve::default().batch();
+        assert!(curve.points.is_empty());
+        assert_eq!(curve.get(0.0), 1.0);
+        assert_eq!(curve.get(0.5), 1.0);
+        assert_eq!(curve.get(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn zero_resolution_curve_does_not_divide_by_zero() {
+        let curve = Curve {
+            points: vec![(0.0, 1.0), (1.0, 0.7)],
+            resolution: 0,
+            ..Default::default()
+        }
+        .batch();
+        assert!(!curve.points.is_empty());
+        assert!(curve.get(0.5).is_finite());
+    }
+
+    #[test]
+    fn duplicated_keyframes_do_not_divide_by_zero() {
+        let curve = Curve {
+            points: vec![(0.0, 1.0), (0.0, 0.5), (1.0, 0.7)],
+            resolution: 10,
+            ..Default::default()
+        }
+        .batch();
+        assert!(curve.points.iter().all(|p| p.is_finite()));
+        assert!(curve.get(1.0).is_finite());
     }
 }
