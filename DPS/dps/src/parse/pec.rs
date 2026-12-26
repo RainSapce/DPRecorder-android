@@ -99,10 +99,10 @@ impl<'a, T: Iterator<Item = &'a str>> Take for T {
     }
 
     fn take_f64(&mut self) -> Result<f64> {
-        self.next()
-            .ok_or_else(|| ptl!(err "unexpected-eol"))
-            .and_then(|it| -> Result<f64> { Ok(it.parse()?) })
-            .with_context(|| ptl!("expected-f64"))
+        let token = self.next().ok_or_else(|| ptl!(err "unexpected-eol"))?;
+        token
+            .parse::<f64>()
+            .with_context(|| format!("{}: {token:?}", ptl!("expected-f64")))
     }
 
     fn take_usize(&mut self) -> Result<usize> {
@@ -301,6 +301,10 @@ fn parse_judge_line(mut pec: PECJudgeLine, id: usize, max_time: f64) -> Result<J
 }
 
 pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
+    // Windows 编辑器 / 分享链路写出的 PEC 常带 UTF-8 BOM。`detect_chart_format`
+    // 已经跳过 BOM 判成 PEC，这里不跳的话首行 offset 就变成 "\u{feff}0"，
+    // 报「#1 行中 应当为 f64 / invalid float literal」而整张谱加载失败。
+    let source = source.trim_start_matches('\u{feff}');
     let (event_counts, bpm_count) = count_events(source);
 
     let mut offset = None;
@@ -353,6 +357,10 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
     let mut inner = |line: &str| -> Result<()> {
         let mut it = line.split_whitespace();
         if offset.is_none() {
+            // 首行之前允许空行；行号仍按原文计，报错位置不偏。
+            if line.trim().is_empty() {
+                return Ok(());
+            }
             offset = Some(it.take_f64()? / 1000. - 0.15);
         } else {
             let Some(cmd) = it.next() else {
@@ -554,4 +562,33 @@ pub fn parse_pec(source: &str, extra: ChartExtra) -> Result<Chart> {
         FxHashMap::default(),
         Vec::new(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL_PEC: &str = "0\nbp 0 120\ncv 0 0 1\nn1 0 1 0 1 0\n";
+
+    #[test]
+    fn parse_pec_strips_utf8_bom() {
+        let chart = parse_pec(&format!("\u{feff}{MINIMAL_PEC}"), ChartExtra::default()).unwrap();
+        assert!((chart.offset + 0.15).abs() < 1e-9);
+        assert_eq!(chart.lines.len(), 1);
+        assert_eq!(chart.lines[0].notes.len(), 1);
+    }
+
+    #[test]
+    fn parse_pec_allows_leading_blank_lines() {
+        let chart = parse_pec(&format!("\n  \n{MINIMAL_PEC}"), ChartExtra::default()).unwrap();
+        assert!((chart.offset + 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_pec_reports_bad_first_token() {
+        let err = parse_pec(&format!("pec\n{MINIMAL_PEC}"), ChartExtra::default()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("#1 行中"), "{msg}");
+        assert!(msg.contains("\"pec\""), "{msg}");
+    }
 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::health::HealthConfig;
 
 bitflags! {
-    #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
+    #[derive(Clone, Copy, Default, Serialize, PartialEq, Eq, Debug)]
     #[serde(transparent)]
     pub struct Mods: i32 {
         const AUTOPLAY = 1;
@@ -18,6 +18,25 @@ bitflags! {
         const STRICT_JUDGE = 16;
         const CUSTOM_JUDGE = 32;
         const SWEEP_JUDGE = 64;
+    }
+}
+
+// bitflags 2.x 的 serde 在可读格式（JSON/TOML）里只认 `"AUTOPLAY | FLIP_X"` 这种
+// `|` 分隔的旗标名字符串；而 Android 端按位掩码写整数（0/1/...）。两边差一个类型，
+// 会让整份 config 严格解析失败，逐字段容错又把 mods 整项忽略掉（自动演示 / 判定机制失效）。
+// 这里同时接受整数位掩码与原来的旗标字符串，序列化仍保持原来的字符串格式。
+impl<'de> Deserialize<'de> for Mods {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Bits(i32),
+            Flags(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Bits(bits) => Ok(Mods::from_bits_retain(bits)),
+            Repr::Flags(flags) => bitflags::parser::from_str(&flags).map_err(serde::de::Error::custom),
+        }
     }
 }
 
@@ -1688,5 +1707,23 @@ impl Config {
         } else {
             self.render_scale.clamp(0.25, 1.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Mods;
+
+    #[test]
+    fn mods_accepts_integer_bitmask_and_flag_string() {
+        let from_int: Mods = serde_json::from_str("1").unwrap();
+        let from_str: Mods = serde_json::from_str("\"AUTOPLAY\"").unwrap();
+        assert_eq!(from_int, from_str);
+        assert!(from_int.contains(Mods::AUTOPLAY));
+        assert_eq!(serde_json::to_string(&from_int).unwrap(), "\"AUTOPLAY\"");
+
+        let combined: Mods = serde_json::from_str("5").unwrap();
+        assert_eq!(combined, Mods::AUTOPLAY | Mods::FADE_OUT);
+        assert_eq!(serde_json::from_str::<Mods>("\"AUTOPLAY | FADE_OUT\"").unwrap(), combined);
     }
 }
