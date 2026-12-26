@@ -86,9 +86,9 @@ jobs:
             libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
           # prpr-avc 的 #[link(kind="static")] 在 Linux 上只有 .so 可用；用 GNU ld 的
           # INPUT() 脚本把系统动态库伪装成 .a，仅用于宿主单测（不调用视频解码）。
-          mkdir -p .ci-static-libs
+          mkdir -p .ci-static-libs/x86_64-unknown-linux-gnu
           for lib in avformat avutil avcodec swscale swresample; do
-            printf 'INPUT(/usr/lib/x86_64-linux-gnu/lib%s.so)\n' "$lib" > ".ci-static-libs/lib${lib}.a"
+            printf 'INPUT(/usr/lib/x86_64-linux-gnu/lib%s.so)\n' "$lib" > ".ci-static-libs/x86_64-unknown-linux-gnu/lib${lib}.a"
           done
           export PRPR_AVC_LIBS="$(pwd)/.ci-static-libs"
           export GIT_CONFIG_COUNT=3
