@@ -345,7 +345,7 @@ fn rgba_to_nv12_flipped_parallel(rgba: &[u8], yuv: &mut [u8], w: u32, h: u32) {
     rayon::scope(|s| {
         for chunk_start in (0..h).step_by(rows_per_chunk) {
             let chunk_end = (chunk_start + rows_per_chunk).min(h);
-            s.spawn(move || {
+            s.spawn(move |_| {
                 let rgba = rgba_addr as *const u8;
                 let yuv = yuv_addr as *mut u8;
                 // 一块两块地处理（色度块跨这两行）
