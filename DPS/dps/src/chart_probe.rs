@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// 一份通过校验、可以直接交给引擎装载的谱面。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartValidation {
     /// 供界面显示 / 填写草稿的元信息，与游玩时读到的完全一致。
